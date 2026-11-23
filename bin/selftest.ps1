@@ -61,9 +61,14 @@ if ($retry) {
     }
 }
 # agy has ~10 min of quota per week: only check that it starts.
+$agyExe = if (Get-Command agy -ErrorAction SilentlyContinue) { 'agy' } else { Join-Path $env:LOCALAPPDATA 'agy\bin\agy.exe' }
 if (On 'agy') {
-$agy = (agy --version 2>&1 | Select-Object -First 1) -as [string]
-$results['agy'] = [ordered]@{ ok = [bool]($agy -match '^\d+\.\d+'); seconds = 0; detail = "version $agy (no job: quota is tiny)" }
+    if ($agyExe -ne 'agy' -and -not (Test-Path $agyExe)) {
+        $results['agy'] = [ordered]@{ ok = $true; warn = $true; seconds = 0; detail = "agy not installed ($agyExe missing); not tested" }
+    } else {
+        $agy = (& $agyExe --version 2>&1 | Select-Object -First 1) -as [string]
+        $results['agy'] = [ordered]@{ ok = [bool]($agy -match '^\d+\.\d+'); seconds = 0; detail = "version $agy (no job: quota is tiny)" }
+    }
 }
 
 # 2. Router sanity: these must keep their kind.
