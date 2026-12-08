@@ -7,7 +7,8 @@ param(
     [string[]]$Source,
     [string]$Kind,
     [ValidateSet('', 'low', 'medium', 'high')][string]$Effort = '',
-    [switch]$Edit
+    [switch]$Edit,
+    [switch]$Private   # input must not leave the PC: chain keeps only private helpers (local)
 )
 . "$PSScriptRoot\lib\hub.ps1"
 . "$PSScriptRoot\lib\collect.ps1"
@@ -35,6 +36,11 @@ if (-not $Kind) {
 }
 $kindInfo = if ($route.kinds.ContainsKey($Kind)) { $route.kinds[$Kind] } else { $route.kinds['general'] }
 
+# ---- privacy: -Private keeps only helpers marked private; helpers that train on data are flagged ----
+$chainList = @($kindInfo.chain)
+if ($Private) { $chainList = @($chainList | Where-Object { $route.helpers[$_].private }); $why += '-Private: only helpers that never leave the PC' }
+$trains = @($chainList | Where-Object { $route.helpers[$_].trains_on_data })
+
 # ---- effort (picks the model) ----
 if (-not $Effort) {
     $Effort = $kindInfo.effort
@@ -56,18 +62,20 @@ $warning = $null
 if ($chunks -gt 8) { $warning = "Source makes $chunks chunks (limit 8 per job, and the Gemini app allows 25 jobs a day). Narrow -Source to the part that matters, or accept the cost on purpose with fanout.ps1 -MaxChunks." }
 
 # ---- the command ----
+$privArg = if ($Private) { ' -Private' } else { '' }
 $srcArg = if ($Source) { ' -Source ' + (($Source | ForEach-Object { '"' + $_ + '"' }) -join ',') } else { '' }
 $command = if (-not $handoff) { '(answer it yourself)' }
 elseif ($chunks -gt 1) { "pwsh -NoProfile -File `"$hub\bin\fanout.ps1`" -Task `"<question>`"$srcArg -Kind $Kind -Effort $Effort -Out `"$hub\files\<job>\answer.md`"" }
 elseif ($Kind -in 'code-edit', 'image') { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort -Mode edit -Dir `"<project dir>`" -Out `"$hub\files\<job>\answer.md`" -Task `"<brief>`"" }
 elseif ($files.Count -gt 0) { "pwsh -NoProfile -File `"$hub\bin\fanout.ps1`" -Task `"<question>`"$srcArg -Kind $Kind -Effort $Effort -Out `"$hub\files\<job>\answer.md`"   (one chunk, so one request)" }
-else { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort -Dir `"$hub`" -Out `"$hub\files\<job>\answer.md`" -Task `"<brief>`"" }
+else { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort$privArg -Dir `"$hub`" -Out `"$hub\files\<job>\answer.md`" -Task `"<brief>`"" }
 
 [ordered]@{
     handoff    = $handoff
     kind       = $Kind
     effort     = $Effort
-    chain      = @($kindInfo.chain)
+    chain      = $chainList
+    trainsOnData = $trains
     inputKb    = $kb
     files      = $files.Count
     skipped    = $script:CollectSkipped
@@ -79,6 +87,8 @@ else { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort -
         'gemini-app' = $route.models['gemini-app'][$Effort]
         perplexity   = $route.models.perplexity[$Effort]
         codex        = $route.models.codex[$Effort]
+        groq         = @($route.models.groq[$Effort])
+        local        = @($route.models.local[$Effort])
     }
     warning    = $warning
     why        = $why

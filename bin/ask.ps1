@@ -1,31 +1,36 @@
 # Run one job on the best helper AI, with model + effort chosen per task, automatic fallback, and question passing.
-#   ask.ps1 -Task "<brief>" -Out <answer file> -Dir <folder> [-Kind <kind>] [-Effort low|medium|high] [-Helper auto|gemini|gemini-app|codex|agy]
+#   ask.ps1 -Task "<brief>" [-TaskFile <UTF-8 file>] [-Out <answer file>] [-Dir <folder>] [-Kind <kind>] [-Effort low|medium|high] [-Helper auto|gemini|gemini-app|codex|agy]
 #           [-Mode read|edit] [-InputFile <material file>] [-DriveFile "name.md"] [-NoDisk] [-Model <override>] [-NoFallback]
 #   ask.ps1 -AnswerId <id> -Answer "<text>"      answer a helper's question and run the job again
 # Routing knowledge lives in <hub>\routing.json (who is good at what, models per effort, limits). Edit that, not this.
-#   -Kind    web-research | big-read | summarize | extract | qa | second-opinion | code-edit | image | general (default general).
+#   -Kind    web-research | big-read | summarize | extract | qa | second-opinion | code-edit | image | code-propose | review | general (default general).
 #            It sets the helper order and the default effort. -Helper (not auto) puts one helper first.
 #   -Effort  low = fast and cheap model, medium = everyday, high = strongest free model with long thinking.
 #            It picks the model: Gemini CLI model list, Gemini app model + thinking level, Codex reasoning effort, agy model.
+#   -TaskFile reads the task from a UTF-8 text file (use it for long briefs or text that shell quoting could change).
+#   -Dir/-Out are optional: the default is <hub>\files\<kind>-<yyyyMMdd-HHmmss>\answer.md.
 #   -InputFile  material for the job (text). Gemini CLI/Codex get it on stdin (one request, no folder roaming);
 #            the Gemini app gets it uploaded as a file. Keep it under the chunk limits in routing.json (fanout.ps1 splits big input).
 #   -NoDisk  the task needs nothing from the PC's disk, so the Gemini app may take it without attached files.
-# Helpers: gemini (free API keys) | gemini-app (Google AI plan, hidden Chrome, 25 jobs/day) | perplexity (pay-as-you-go API, cited web search) | codex (only one that edits) | agy (tiny weekly quota).
+# Helpers: groq / local / oracle (OpenAI-compatible, text only, data in routing.json; lib\openai-compat.ps1) | gemini (free API keys) | gemini-app (Google AI plan, hidden Chrome, 25 jobs/day) | codex (only one that edits) | agy (tiny weekly quota).
 # Questions: every brief tells the helper to reply "QUESTION: ..." instead of guessing; saved in <hub>\state\questions, exit 10.
 # Exit codes: 0 done | 2 bad arguments | 3 no helper could do it | 10 the helper asked a question (answer with -AnswerId)
 param(
-    [ValidateSet('auto', 'gemini', 'gemini-app', 'perplexity', 'codex', 'agy')][string]$Helper = 'auto',
+    [ValidateSet('auto', 'gemini', 'gemini-app', 'perplexity', 'codex', 'agy', 'groq', 'local', 'oracle')][string]$Helper = 'auto',
     [ValidateSet('read', 'edit')][string]$Mode = 'read',
     [string]$Kind = 'general',
     [ValidateSet('', 'low', 'medium', 'high')][string]$Effort = '',
     [string]$Dir,
     [string]$Out,
     [string]$Task,
+    [string]$TaskFile,
     [string]$InputFile,
     [string]$Model,
     [switch]$NoDisk,
+    [switch]$Private,      # input must not leave this PC: only helpers marked private in routing.json (local) may take it
+    [switch]$SkipCheck,   # diagnostic probes (such as selftest) intentionally use very short answers
     [switch]$NoFallback,   # run only the named -Helper; fail instead of moving to the next one (used by council.ps1)
-    [string]$Thread,       # named thread: the same name continues that helper's earlier conversation (codex, gemini-app, perplexity app only)
+    [string]$Thread,       # named thread: the same name continues that helper's earlier conversation (codex, gemini-app, perplexity only)
     [string]$AnswerId,
     [string]$Answer,
     [string[]]$DriveFile   # file names in your Google Drive to attach (gemini-app only; works for folders you sync to Drive)
@@ -34,7 +39,7 @@ param(
 . "$PSScriptRoot\lib\hub.ps1"
 $hub = $script:Hub
 $cfg = Get-HubConfig
-$stateDir = Join-Path $hub 'state'
+$stateDir = if ($env:AIHUB_STATE) { $env:AIHUB_STATE } else { Join-Path $hub 'state' }   # AIHUB_STATE / AIHUB_ROUTING: test overrides
 $questionDir = Join-Path $stateDir 'questions'
 $cooldownFile = Join-Path $stateDir 'cooldown.json'
 $appCountFile = Join-Path $stateDir 'gemini-app-count.json'
@@ -42,11 +47,12 @@ $pplxCountFile = Join-Path $stateDir 'perplexity-count.json'
 $logFile = Join-Path $stateDir 'ask.log'
 New-Item -ItemType Directory -Force $stateDir, $questionDir | Out-Null
 
-$route = Get-Content (Join-Path $hub 'routing.json') -Raw | ConvertFrom-Json -AsHashtable
+$route = Get-Content $(if ($env:AIHUB_ROUTING) { $env:AIHUB_ROUTING } else { Join-Path $hub 'routing.json' }) -Raw | ConvertFrom-Json -AsHashtable
+. (Join-Path $PSScriptRoot 'lib\openai-compat.ps1')
 $AppDailyCap = [int]$route.limits.gemini_app_daily_cap
 $park = $route.limits.park_hours
 
-$limitRx = 'usage limit|quota|rate.?limit|429|exhausted|too many requests|try again (later|in)|capacity|limit (is )?reached'
+$limitRx = 'usage limit|hit your .{0,20}limit|quota|rate.?limit|429|exhausted|too many requests|try again (later|in)|capacity|limit (is )?reached'
 $busyRx = 'high demand|503|overloaded|temporarily unavailable'
 $goneRx = 'no longer available|404|not found for api|is not found'
 $authRx = 'not logged in|log ?in|unauthenticated|401|403|api key|ineligible|no longer supported|not signed in'
@@ -71,10 +77,19 @@ if ($AnswerId) {
         Move-Item -Destination (Join-Path $hub 'inbox\claude\done') -Force
     Write-Log "answer to $AnswerId given; running again"
 }
-if (-not ($Dir -and $Out -and $Task)) { Write-Output 'ERROR: -Dir, -Out and -Task are required (or -AnswerId and -Answer).'; exit 2 }
-if ($InputFile -and -not (Test-Path $InputFile)) { Write-Output "ERROR: input file not found: $InputFile"; exit 2 }
+if ($TaskFile) {
+    if ($Task) { Write-Output 'ERROR: use either -Task or -TaskFile, not both.'; exit 2 }
+    if (-not (Test-Path $TaskFile -PathType Leaf)) { Write-Output "ERROR: task file not found: $TaskFile"; exit 2 }
+    $Task = Get-Content $TaskFile -Raw -Encoding utf8
+}
+if (-not $Task -or -not $Task.Trim()) { Write-Output 'ERROR: -Task or -TaskFile is required (or -AnswerId and -Answer).'; exit 2 }
 if ($Thread -and $Thread -cnotmatch '^[a-z0-9-]{1,40}$') { Write-Output 'ERROR: -Thread must be 1-40 characters from a-z, 0-9 and "-".'; exit 2 }
-New-Item -ItemType Directory -Force (Split-Path $Out) | Out-Null
+if (-not $Dir) { $Dir = Join-Path $hub ('files\{0}-{1}' -f $Kind, (Get-Date -Format 'yyyyMMdd-HHmmss')) }
+if (-not $Out) { $Out = Join-Path $Dir 'answer.md' }
+if ($InputFile -and -not (Test-Path $InputFile)) { Write-Output "ERROR: input file not found: $InputFile"; exit 2 }
+$outParent = Split-Path $Out -Parent
+New-Item -ItemType Directory -Force $Dir | Out-Null
+if ($outParent) { New-Item -ItemType Directory -Force $outParent | Out-Null }
 
 $kindInfo = if ($route.kinds.ContainsKey($Kind)) { $route.kinds[$Kind] } else { $route.kinds['general'] }
 if (-not $Effort) { $Effort = $kindInfo.effort }
@@ -148,7 +163,7 @@ function Add-PplxCount { @{ date = (Get-Date).ToString('yyyy-MM-dd'); count = (G
 
 # ---- named threads (-Thread <name>): a follow-up job continues that helper's earlier conversation ----
 # state\threads.json = { "<name>": { "<helper>": { "id_or_url": "...", "updated": <unix seconds> } } }. Only codex (session id), gemini-app and
-# the perplexity app (chat URL) have threads; each helper keeps its own entry under the name, so a fallback to another helper starts fresh there.
+# perplexity (chat URL) have threads; each helper keeps its own entry under the name, so a fallback to another helper starts fresh there.
 # An entry unused for 7 days expires. A thread that no longer works never fails the job: the helper starts fresh and the entry is replaced.
 $threadFile = Join-Path $stateDir 'threads.json'
 $threadHelpers = @('codex', 'gemini-app', 'perplexity')
@@ -194,14 +209,22 @@ function Remove-ThreadRef([string]$who) {
     }
 }
 
-function Get-Reason([string]$all) {
-    # Codex echoes the whole conversation to stderr, so a task that only mentions "rate limit" or "quota" looked like a
-    # limit hit. When the log has real error lines, classify by those alone; a transcript without any is a plain error.
-    $errLines = @($all -split "`n" | Where-Object { $_ -match '^\s*(ERROR|Error:|error:|fatal)' -or $_ -match 'temporarily unavailable' })
-    if ($errLines) { $all = $errLines -join "`n" } elseif ($all -match 'tokens used') { return 'error' }
-    if ($all -match $busyRx) { 'busy' } elseif ($all -match $limitRx) { 'limit' } elseif ($all -match $goneRx) { 'model_gone' } elseif ($all -match $authRx) { 'auth' } else { 'error' }
+function Get-StderrTail([string]$path) {
+    if (-not (Test-Path $path)) { return '' }
+    # Helper stdout is its answer and can legitimately discuss HTTP errors. Only stderr from a
+    # failed run (or one that failed to create its answer file) is evidence of helper availability.
+    return ((Get-Content $path -ErrorAction SilentlyContinue | Select-Object -Last 40) -join "`n")
 }
-function Get-Detail([string]$all) { ($all.Trim() -split "`n" | Select-Object -Last 2) -join ' ' }
+function Get-Reason([int]$exitCode, [bool]$hasAnswerFile, [string]$stderrTail) {
+    if ($exitCode -eq 0 -and $hasAnswerFile) { return 'error' }
+    # Codex echoes the whole conversation to stderr, so a task that only mentions "rate limit" or "quota" looked like a
+    # limit hit (2026-11-16 00:07). When the log has real error lines, classify by those alone.
+    $errLines = @($stderrTail -split "`n" | Where-Object { $_ -match '^\s*(ERROR|Error:|error:|fatal)' -or $_ -match 'temporarily unavailable' })
+    if ($errLines) { $stderrTail = $errLines -join "`n" }
+    elseif ($stderrTail -match 'tokens used') { return 'error' }   # a Codex transcript with no error line: not a limit, not busy
+    if ($stderrTail -match $busyRx) { 'busy' } elseif ($stderrTail -match $limitRx) { 'limit' } elseif ($stderrTail -match $goneRx) { 'model_gone' } elseif ($stderrTail -match $authRx) { 'auth' } else { 'error' }
+}
+function Get-Detail([string]$stderrTail) { ($stderrTail.Trim() -split "`n" | Select-Object -Last 2) -join ' ' }
 function Get-Material { if ($InputFile) { Get-Content $InputFile -Raw } else { $null } }
 
 # Returns @{ ok; reason; detail; model } for one helper. On ok the answer is in $Out.
@@ -211,6 +234,8 @@ function Get-CodexSandboxArgs {
     if ((Test-Path $toml) -and ((Get-Content $toml -Raw) -match '(?ms)^\[windows\][^\[]*?^\s*sandbox\s*=\s*"([^"]+)"')) { return @('-c', "windows.sandbox=`"$($Matches[1])`"") }
     return @()
 }
+# Codex sometimes hangs with 0 CPU and never returns. Run it in a job and watch it: when its CPU time and stderr log
+# stop changing for limits.codex_idle_seconds, or it runs past limits.codex_timeout_seconds, kill it (exit 124 = timed out).
 function Invoke-CodexWatched($cargs, [string]$prompt, [string]$material, [string]$workdir = '', [string]$jsonFile = '') {
     $idleMax = [int]($route.limits.codex_idle_seconds ?? 240)
     $hardMax = [int]($route.limits.codex_timeout_seconds ?? 1800)
@@ -277,18 +302,24 @@ function Read-CodexEvents([string]$jsonFile, [int]$code) {
 }
 
 function Invoke-Helper([string]$who) {
+    # OpenAI-compatible helpers (groq, local, oracle ...) share one function; it never touches files other than the answer.
+    if (Test-OACHelper $route $who) {
+        $material = Get-Material
+        return Invoke-OpenAICompat -Route $route -Name $who -Prompt $prompt -Material $material -Out $Out -Effort $Effort -Model $Model
+    }
     $err = New-TemporaryFile
     $thrOut = $null; $jsonFile = $null
     try {
         switch ($who) {
             'codex' {
                 $cfg = $route.models.codex[$Effort]
-                # --ignore-user-config: hub jobs need none of the Codex app's MCP servers, plugins or hooks (servers that need a login fail
-                # with AuthRequired, local ones try to connect). The login itself still comes from CODEX_HOME.
-                $cargs = @('exec', '--ignore-user-config') + (Get-CodexSandboxArgs) + @('--skip-git-repo-check', '-s', $(if ($Mode -eq 'edit') { 'workspace-write' } else { 'read-only' }), '-C', $Dir, '-o', $Out,
-                    '-c', "model_reasoning_effort=$($cfg.effort)")
-                $codexModel = if ($Model) { $Model } else { $cfg.model }
-                if ($codexModel) { $cargs += @('-m', $codexModel) }   # empty = Codex's own default model
+                # A generated files\... directory is an output folder, not a Codex workspace. Recent Codex CLIs can fail
+                # workspace routing discovery there; keep explicit project directories unchanged and use the hub workspace for defaults.
+                $codexDir = if ($Dir.StartsWith((Join-Path $hub 'files'), [System.StringComparison]::OrdinalIgnoreCase)) { $hub } else { $Dir }
+                # --ignore-user-config: hub jobs need none of the MCP servers, plugins or hooks of the Codex app (Figma, Cloudflare,
+                # Context7 ... fail with AuthRequired, Blender/Roblox try to connect). Login still comes from CODEX_HOME.
+                $cargs = @('exec', '--ignore-user-config') + (Get-CodexSandboxArgs) + @('--skip-git-repo-check', '-s', $(if ($Mode -eq 'edit') { 'workspace-write' } else { 'read-only' }), '-C', $codexDir, '-o', $Out,
+                    '-m', $(if ($Model) { $Model } else { $cfg.model }), '-c', "model_reasoning_effort=$($cfg.effort)")
                 $material = Get-Material
                 if (-not $Thread) {
                     $code = Invoke-CodexWatched $cargs $prompt $material
@@ -301,12 +332,10 @@ function Invoke-Helper([string]$who) {
                     $how = 'fresh'
                     if ($ref) {
                         $rargs = @('exec', 'resume', '--ignore-user-config') + (Get-CodexSandboxArgs) + @('--skip-git-repo-check', '-c', "sandbox_mode=`"$sandbox`"", '-o', $Out,
-                            '-c', "model_reasoning_effort=$($cfg.effort)", '--json')
-                        if ($codexModel) { $rargs += @('-m', $codexModel) }
-                        $rargs += $ref
-                        $code = Invoke-CodexWatched $rargs $prompt $material $Dir $jsonFile
+                            '-m', $(if ($Model) { $Model } else { $cfg.model }), '-c', "model_reasoning_effort=$($cfg.effort)", '--json', $ref)
+                        $code = Invoke-CodexWatched $rargs $prompt $material $codexDir $jsonFile
                         [void](Read-CodexEvents $jsonFile $code)
-                        $why = (Get-Content $err -Raw -ErrorAction SilentlyContinue) ?? ''
+                        $why = Get-StderrTail $err
                         # Only a session that is gone starts fresh. A usage limit or a busy service takes the normal parking path instead.
                         if ($code -ne 0 -and $why -match 'no rollout found|thread/resume|no session|no thread|session .*not found|invalid (session|thread)' -and $why -notmatch $limitRx) {
                             $how = 'stale'
@@ -325,7 +354,7 @@ function Invoke-Helper([string]$who) {
                     Write-Log "thread ${Thread}: codex $(if ($how -eq 'stale') { 'stored session was gone; started fresh and replaced it' } else { $how })"
                 }
                 $answer = if (Test-Path $Out) { Get-Content $Out -Raw } else { '' }
-                $usedModel = "$(if ($codexModel) { $codexModel } else { 'default' })/$($cfg.effort)"
+                $usedModel = "$($cfg.model)/$($cfg.effort)"
             }
             'perplexity' {
                 # Perplexity Agent API (pay as you go): live web search with sources. Needs a key: perplexity-key add
@@ -393,11 +422,9 @@ function Invoke-Helper([string]$who) {
                 $material = Get-Material
                 if ($material -and $material.Length -gt ([int]$route.limits.agy_max_inline_kb * 1KB)) { return @{ ok = $false; reason = 'skip'; detail = 'material too big for agy' } }
                 $agyPrompt = if ($material) { "$prompt`n`n--- MATERIAL ---`n$material" } else { $prompt }
-                $agyArgs = @('-p', $agyPrompt, '--mode', 'plan', '--effort', $Effort, '--print-timeout', '5m')
-                if ($Model) { $agyArgs += @('--model', $Model) }   # otherwise agy's own default model
-                $usedModel = if ($Model) { $Model } else { 'default' }
+                $usedModel = if ($Model) { $Model } else { $route.models.agy[$Effort] }
                 Push-Location $Dir
-                try { $answer = & $agy @agyArgs 2>$err | Out-String; $code = $LASTEXITCODE } finally { Pop-Location }
+                try { $answer = & $agy -p $agyPrompt --mode plan --model $usedModel --print-timeout 5m 2>$err | Out-String; $code = $LASTEXITCODE } finally { Pop-Location }
                 $text = $answer
                 if ($code -eq 0 -and $answer.Trim()) { Set-Content $Out $answer }
             }
@@ -413,21 +440,20 @@ function Invoke-Helper([string]$who) {
                 foreach ($f in $DriveFile) { $robot += @('--drive', $f) }
                 if ($InputFile) { $robot += @('--file', $InputFile) }
                 if ($Thread) { $thrOut = New-TemporaryFile; $robot += @('--thread-out', $thrOut); $ref = Get-ThreadRef 'gemini-app'; if ($ref) { $robot += @('--thread-url', $ref) } }
-                try { $text = & node (Join-Path $hub 'gemini-app\ask.mjs') @robot 2>$err | Out-String; $code = $LASTEXITCODE } finally { try { $robotLock.ReleaseMutex() } catch {} }
+                try { $text = & node 'D:\ai-hub\gemini-app\ask.mjs' @robot 2>$err | Out-String; $code = $LASTEXITCODE } finally { try { $robotLock.ReleaseMutex() } catch {} }
                 if ($Thread) { Complete-RobotThread 'gemini-app' $thrOut $code $err }
                 $answer = if ($code -eq 0 -and (Test-Path $Out)) { Get-Content $Out -Raw } else { '' }
                 $usedModel = "$($cfg.model)/$($cfg.think)"
                 if ($code -eq 4) { return @{ ok = $false; reason = 'auth'; detail = 'robot Chrome not signed in (run: gemini-app login)' } }
                 if ($code -eq 6) { return @{ ok = $false; reason = 'error'; detail = 'Drive file not found by the Gemini picker' } }
-                if ($code -eq 7) { return @{ ok = $false; reason = 'busy'; detail = 'Gemini app answered with an error message' } }
                 if ($code -eq 5) { return @{ ok = $false; reason = 'limit'; detail = 'Gemini app says the limit is reached' } }
             }
             'gemini' {
                 # Per effort a list of models; each (key, model) pair has its own daily quota and its own parking.
                 $last = @{ ok = $false; reason = 'limit'; detail = 'no Gemini key/model available' }
                 $material = Get-Material
-                # The free API times out on very large inputs (>1 MB, e.g. a fanout chunk sized for the Gemini app). Pass such
-                # material on to the next helper instead of waiting for the timeout.
+                # The free API times out (240 s) on very large inputs (>1 MB seen 2026-11-15, e.g. a 1.5 MB fanout chunk meant
+                # for the Gemini app). Pass such material on to the next helper instead of waiting for the timeout.
                 $maxKb = [int]($route.limits.gemini_max_input_kb ?? 400)
                 if ($material -and $material.Length -gt $maxKb * 1KB) { return @{ ok = $false; reason = 'skip'; detail = "material is $([int]($material.Length / 1KB)) KB, over the $maxKb KB the Gemini API handles in time" } }
                 foreach ($m in (Get-GeminiModels)) {
@@ -453,9 +479,9 @@ function Invoke-Helper([string]$who) {
                         }
                         Remove-Job $job -Force
                         if ($code -eq 0 -and $answer.Trim()) { Set-Content $Out $answer; return @{ ok = $true; model = $m } }
-                        $all = $answer + (Get-Content $err -Raw)
-                        $reason = Get-Reason $all
-                        $last = @{ ok = $false; reason = $reason; detail = "key ...$tail on ${m}: " + (Get-Detail $all) }
+                        $stderrTail = Get-StderrTail $err
+                        $reason = Get-Reason $code (Test-Path $Out) $stderrTail
+                        $last = @{ ok = $false; reason = $reason; detail = "key ...$tail on ${m}: " + (Get-Detail $stderrTail) }
                         switch ($reason) {
                             'limit' { Set-Cooldown $id $park.limit; Write-Log "gemini key ...$tail hit its limit on $m"; continue }
                             'busy' { Set-Cooldown "gemini@$m" $park.busy; Write-Log "gemini $m busy"; break }
@@ -469,9 +495,11 @@ function Invoke-Helper([string]$who) {
                 return $last
             }
         }
-        if ($code -eq 0 -and $answer -and $answer.Trim()) { return @{ ok = $true; model = $usedModel } }
-        $all = "$text" + (Get-Content $err -Raw)
-        return @{ ok = $false; reason = (Get-Reason $all); detail = (Get-Detail $all) }
+        # A zero-exit helper that created its answer file has answered. Let check-answer.ps1
+        # judge its contents rather than mistaking words inside the answer for a service outage.
+        if ($code -eq 0 -and (Test-Path $Out)) { return @{ ok = $true; model = $usedModel } }
+        $stderrTail = Get-StderrTail $err
+        return @{ ok = $false; reason = (Get-Reason $code (Test-Path $Out) $stderrTail); detail = (Get-Detail $stderrTail) }
     } finally { @($err, $thrOut, $jsonFile) | Where-Object { $_ } | Remove-Item -ErrorAction SilentlyContinue }
 }
 
@@ -489,8 +517,8 @@ $question
 $Task
 ## How to answer
 The boss AI answers if it knows; otherwise it asks the user. Then run:
-pwsh -NoProfile -File "$hub\bin\ask.ps1" -AnswerId $id -Answer "<answer>"
-(The user can also run: ask-answer $id "<answer>")
+pwsh -NoProfile -File D:\ai-hub\bin\ask.ps1 -AnswerId $id -Answer "<answer>"
+(You can also run: ask-answer $id "<answer>")
 "@
     Set-Content (Join-Path $hub "inbox\claude\$((Get-Date).ToString('yyyy-MM-dd-HHmm'))-from-$who-question-$id.md") $msg
     Remove-Item $Out -ErrorAction SilentlyContinue
@@ -507,31 +535,65 @@ if ($Mode -eq 'edit' -and $Helper -notin 'auto', 'codex') { Write-Output 'ERROR:
 # The Gemini app cannot see the PC's disk: it joins only for tasks without local files, or with files attached/uploaded, or when named.
 $appOk = $NoDisk -or $DriveFile -or $InputFile -or $Helper -eq 'gemini-app'
 if (-not $appOk) { $chain = @($chain | Where-Object { $_ -ne 'gemini-app' }) }
-# Perplexity cannot see the PC's disk either, and it costs money per request: it joins only when the job needs no local files.
+# Perplexity cannot see the disk either: it joins only for no-disk jobs, attached/Drive files, or when named.
 if (-not ($NoDisk -or $InputFile -or $DriveFile -or $Helper -eq 'perplexity')) { $chain = @($chain | Where-Object { $_ -ne 'perplexity' }) }
 if ($NoFallback -and $Helper -ne 'auto') { $chain = @($Helper) }
+# OpenAI-compatible helpers only take the kinds listed for them (unless named); -Private keeps only helpers marked private (they never leave the PC).
+$chain = @($chain | Where-Object { -not (Test-OACHelper $route $_) -or $_ -eq $Helper -or $Kind -in @($route.helpers[$_].kinds) })
+if ($Private) {
+    if ($Helper -ne 'auto' -and -not $route.helpers[$Helper].private) { Write-Output "ERROR: -Private: $Helper is not a private helper (only helpers marked private in routing.json, such as local, qualify)."; exit 2 }
+    $chain = @($chain | Where-Object { $route.helpers[$_].private })
+}
 # Always keep the rest of the helpers as last resorts (read jobs only).
-if ($Mode -ne 'edit' -and -not $NoFallback) { foreach ($h in 'gemini', 'gemini-app', 'codex', 'agy') { if ($h -notin $chain -and $h -notin @($kindInfo.never) -and ($h -ne 'gemini-app' -or $appOk)) { $chain += $h } } }
+if ($Mode -ne 'edit' -and -not $NoFallback) { foreach ($h in 'gemini', 'gemini-app', 'codex', 'agy', 'local') {
+    if ($h -in $chain -or $h -in @($kindInfo.never) -or ($h -eq 'gemini-app' -and -not $appOk)) { continue }
+    if (Test-OACHelper $route $h) { if ($Kind -notin @($route.helpers[$h].kinds)) { continue } }
+    elseif ($Private) { continue }
+    if ($Private -and -not $route.helpers[$h].private) { continue }
+    $chain += $h
+} }
 
 # Only the AIs the user chose to connect (config.json, written by install.ps1) take part.
 $chain = @($chain | Where-Object { Test-HelperEnabled $_ $cfg })
 if ($chain.Count -eq 0) { Write-Output 'ERROR: none of the AIs this job needs is connected. Run install.ps1 again or edit "enabled" in config.json.'; exit 3 }
 
 Write-Log "job kind=$Kind effort=$Effort mode=$Mode chain=$($chain -join '>')"
+$checker = Join-Path $PSScriptRoot 'check-answer.ps1'
+$checkerRetryUsed = $false
 foreach ($who in $chain) {
-    $parked = if ($who -eq 'gemini') { -not (Test-GeminiReady) } else { Test-Cooldown $who }
-    if ($parked) { Write-Log "$who skipped (cooldown)"; continue }
+    if (Test-OACHelper $route $who) {
+        $ready = Test-OACReady $route $who
+        if (-not $ready.ready) { Write-Log "$who skipped ($($ready.reason))"; continue }
+    } else {
+        $parked = if ($who -eq 'gemini') { -not (Test-GeminiReady) } else { Test-Cooldown $who }
+        if ($parked) { Write-Log "$who skipped (cooldown)"; continue }
+    }
     if ($Thread -and $who -notin $threadHelpers) { Write-Log "thread ${Thread}: $who has no threads; -Thread ignored" }
+    $r = Invoke-Helper $who
     if ($r.ok) {
         $first = (Get-Content $Out | Where-Object { $_.Trim() } | Select-Object -First 1)
         if ($first -match '^\W*QUESTION:\s*(.+)$') { Save-Question $who $Matches[1].Trim() }
+        if (-not $SkipCheck -and (Test-Path $checker)) {
+            $check = & $checker $Out -Kind $Kind 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0) {
+                $reason = ($check.Trim() -replace '[\r\n]+', ' ')
+                Write-Log "$who answer flagged: $reason"
+                Remove-Item $Out -ErrorAction SilentlyContinue
+                if ($checkerRetryUsed) {
+                    Write-Log 'answer checker retry already used; stopping after second flagged answer'
+                    break
+                }
+                $checkerRetryUsed = $true
+                continue
+            }
+        }
         Write-Log "$who ok ($Mode, $Effort, $($r.model)) -> $Out"
         Write-Output "OK helper=$who model=$($r.model) effort=$Effort out=$Out"
         exit 0
     }
     if ($who -ne 'gemini' -and $r.reason -notin 'cap', 'skip') {   # Gemini parks each key+model on its own, inside Invoke-Helper
         switch ($r.reason) {
-            'limit' { Set-Cooldown $who $(if ($who -eq 'agy') { $park.agy_limit } else { $park.limit }) }
+            'limit' { Set-Cooldown $who $(if ($r.parkHours) { $r.parkHours } elseif ($who -eq 'agy') { $park.agy_limit } else { $park.limit }) }   # parkHours: Retry-After of an OpenAI-compatible 429
             'busy'  { Set-Cooldown $who $park.busy }
             'auth'  { Set-Cooldown $who $park.auth }
         }

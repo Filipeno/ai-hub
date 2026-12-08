@@ -86,6 +86,9 @@ if ($Resume) {
 # ---- lanes: the ready helpers of this kind, round-robin ----
 $kindInfo = if ($route.kinds.ContainsKey($Kind)) { $route.kinds[$Kind] } else { $route.kinds['general'] }
 $lanes = @($kindInfo.chain | Where-Object { $_ -ne 'agy' -and -not (Test-Parked $_) })
+# OpenAI-compatible helpers (groq, local) take small inputs only: skip them as lanes when a chunk is bigger than their max_input_kb.
+$laneKb = if ($ChunkKb) { [int]$ChunkKb } else { [int]$st.chunkKb }
+$lanes = @($lanes | Where-Object { -not ($route.helpers[$_].openai_compat -and [int]$route.helpers[$_].max_input_kb -lt $laneKb) })
 if ($lanes.Count -eq 0) { $lanes = @('gemini') }
 
 $todo = 1..$n | Where-Object { -not (Test-Path (Join-Path $work ('c{0:00}.md' -f $_))) }

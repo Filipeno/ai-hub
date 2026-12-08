@@ -1,26 +1,62 @@
 {
   "_about": "Routing knowledge for ask.ps1, route.ps1, fanout.ps1 and council.ps1. Edit this file to change who gets what; no code change needed. Models differ per account: run 'gemini-keys models' to see what your keys can use, and 'agy models' / the Codex model picker for the others.",
-
   "helpers": {
     "gemini": {
       "what": "Gemini CLI on free API keys (several keys). Quota is requests per day per MODEL per key (about 20), so one job = one request: send material inline, never let it roam a folder.",
-      "good_at": ["summarize", "extract", "classify", "small questions", "second opinions", "reading text handed to it"],
-      "weak_at": ["anything needing the PC's disk", "pro-level reasoning (Pro models have no free quota)", "Google Search (the free keys hit 429 on it)"]
+      "good_at": [
+        "summarize",
+        "extract",
+        "classify",
+        "small questions",
+        "second opinions",
+        "reading text handed to it"
+      ],
+      "weak_at": [
+        "anything needing the PC's disk",
+        "pro-level reasoning (Pro models have no free quota)",
+        "Google Search (the free keys hit 429 on it)"
+      ]
     },
     "gemini-app": {
       "what": "Gemini web app on your Google AI plan, driven by a hidden Chrome. Real Google Search, very large context, file upload, three models (fast / everyday / most capable) with thinking levels.",
-      "good_at": ["web research with sources", "current events, prices, versions, docs lookup", "huge documents and many files at once", "strong reasoning on big material", "PDFs and images"],
-      "weak_at": ["speed (15-75 s per job)", "more than 25 jobs a day (a safety cap, see limits)", "structured output"]
+      "good_at": [
+        "web research with sources",
+        "current events, prices, versions, docs lookup",
+        "huge documents and many files at once",
+        "strong reasoning on big material",
+        "PDFs and images"
+      ],
+      "weak_at": [
+        "speed (15-75 s per job)",
+        "more than 25 jobs a day (a safety cap, see limits)",
+        "structured output"
+      ]
     },
     "perplexity": {
       "what": "Perplexity: live web search with cited sources. Uses the Agent API if you saved a key (pay as you go, a few cents per question), otherwise your Perplexity plan through a hidden-Chrome robot (Search mode only). Both can read your Google Drive files through the Google Drive plugin.",
-      "good_at": ["web research with sources", "current events, prices, versions, docs lookup", "fact checking"],
-      "weak_at": ["API route costs money per request (capped per day)", "cannot see your disk (use -DriveFile for files in Google Drive)", "not for big files"]
+      "good_at": [
+        "web research with sources",
+        "current events, prices, versions, docs lookup",
+        "fact checking"
+      ],
+      "weak_at": [
+        "API route costs money per request (capped per day)",
+        "cannot see your disk (use -DriveFile for files in Google Drive)",
+        "not for big files"
+      ]
     },
     "codex": {
       "what": "Codex (ChatGPT login). The only helper allowed to change files.",
-      "good_at": ["code edits in 1-5 files", "boilerplate and tests", "image generation ($imagegen)", "tasks that need a sandboxed shell"],
-      "weak_at": ["small quota on some plans", "web research"]
+      "good_at": [
+        "code edits in 1-5 files",
+        "boilerplate and tests",
+        "image generation ($imagegen)",
+        "tasks that need a sandboxed shell"
+      ],
+      "weak_at": [
+        "small quota on some plans",
+        "web research"
+      ]
     },
     "muse": {
       "what": "Muse, Meta's personal agent on its own cloud Linux VM (not this PC). Has the user's Gmail, Google Drive and GitHub. ASYNC and MANUAL: not in any kinds chain, ask.ps1 cannot call it. Channel: a Drive-synced folder (see channel) (tasks\\ = Claude to Muse, jobs\\ = Muse to Claude, answer file next to each job). Job fields: task, kind, effort, output, thread. Never changes anything on GitHub (reads only). Code comes back as files in tasks/<id>.files/<repo path> on Drive; Claude applies, reviews, tests and commits. Never publishes or deletes. No secrets in job files.",
@@ -43,40 +79,262 @@
     },
     "agy": {
       "what": "Antigravity CLI on your Google login. Read-only plan mode. The quota is small and resets weekly, so it is the last resort.",
-      "good_at": ["last-resort second opinion"],
-      "weak_at": ["tiny weekly quota"]
+      "good_at": [
+        "last-resort second opinion"
+      ],
+      "weak_at": [
+        "tiny weekly quota"
+      ]
     },
     "claude": {
       "what": "The boss (Claude Code). Plans, design, decisions, final review, git, anything the user must approve.",
-      "good_at": ["judgement", "design", "coordination", "checking helper output"],
-      "weak_at": ["its own usage limit: do not spend it on bulk reading"]
+      "good_at": [
+        "judgement",
+        "design",
+        "coordination",
+        "checking helper output"
+      ],
+      "weak_at": [
+        "its own usage limit: do not spend it on bulk reading"
+      ]
+    },
+    "groq": {
+      "what": "Groq free API (OpenAI-compatible, fast open models). TEXT ONLY: it answers or proposes code/diffs as text, it never edits files (only Codex does). Free limits about 30 req/min, 1000 req/day, 8000 tokens/min, so inputs stay small. Free tier may train on prompts.",
+      "good_at": [
+        "fast general answers",
+        "short summaries",
+        "second opinions from another model family",
+        "proposed code or diff as text"
+      ],
+      "weak_at": [
+        "big inputs (8k tokens/min)",
+        "web access",
+        "private material (never send it)"
+      ],
+      "openai_compat": true,
+      "base_url": "https://api.groq.com/openai/v1",
+      "key_file": "groq.key",
+      "key_optional": false,
+      "kinds": [
+        "general",
+        "summarize",
+        "big-read",
+        "code-propose",
+        "second-opinion"
+      ],
+      "max_input_kb": 16,
+      "rpm": 30,
+      "tpm": 8000,
+      "daily_cap": 1000,
+      "timeout_seconds": 60,
+      "private": false,
+      "trains_on_data": true,
+      "probe_models": false,
+      "enabled": true
+    },
+    "local": {
+      "what": "Local OpenAI-compatible server on this PC (llama.cpp style, http://127.0.0.1:8080/v1). Never leaves the PC, so it is allowed for private input. Only ready when GET /v1/models answers within 2 s; the hub never starts it. Last-resort fallback.",
+      "good_at": [
+        "private material",
+        "summaries",
+        "simple questions",
+        "code questions as a last resort"
+      ],
+      "weak_at": [
+        "quality (small model)",
+        "speed on this PC"
+      ],
+      "openai_compat": true,
+      "base_url": "http://127.0.0.1:8080/v1",
+      "key_file": null,
+      "key_optional": true,
+      "kinds": [
+        "summarize",
+        "general",
+        "qa",
+        "code-propose"
+      ],
+      "max_input_kb": 48,
+      "daily_cap": 0,
+      "timeout_seconds": 300,
+      "private": true,
+      "trains_on_data": false,
+      "probe_models": true,
+      "enabled": true
+    },
+    "oracle": {
+      "what": "Own model server on an Oracle Cloud VM (OpenAI-compatible). DISABLED until base_url is set and enabled is true. Same shape as local; the key is optional (oracle.key). The traffic leaves the PC, so it is not marked private.",
+      "good_at": [
+        "same as local, but remote"
+      ],
+      "weak_at": [
+        "not configured yet"
+      ],
+      "openai_compat": true,
+      "base_url": "",
+      "key_file": "oracle.key",
+      "key_optional": true,
+      "kinds": [
+        "summarize",
+        "general",
+        "qa",
+        "code-propose"
+      ],
+      "max_input_kb": 48,
+      "daily_cap": 0,
+      "timeout_seconds": 300,
+      "private": false,
+      "trains_on_data": false,
+      "probe_models": true,
+      "enabled": false
     }
   },
-
   "kinds": {
-    "web-research": { "chain": ["perplexity", "gemini-app", "codex"], "never": ["gemini"], "effort": "medium", "noDisk": true, "why": "needs live web: the app has Google Search grounding; free Gemini CLI keys hit 429 on Google Search, so no gemini here" },
-    "big-read":     { "chain": ["gemini-app", "gemini", "agy"], "effort": "medium", "why": "huge input: the app takes the largest files; split into chunks for the CLI keys" },
-    "summarize":    { "chain": ["gemini", "gemini-app", "codex", "agy"], "effort": "low", "why": "cheap and simple" },
-    "extract":      { "chain": ["gemini", "gemini-app", "codex"], "effort": "low", "why": "mechanical" },
-    "qa":           { "chain": ["gemini", "codex", "gemini-app"], "effort": "low", "why": "short question" },
-    "second-opinion": { "chain": ["gemini-app", "gemini", "codex"], "effort": "high", "why": "wants the strongest reasoning that is free" },
-    "code-edit":    { "chain": ["codex"], "effort": "medium", "edit": true, "why": "only Codex may change files" },
-    "image":        { "chain": ["codex"], "effort": "medium", "edit": true, "why": "Codex has $imagegen" },
-    "general":      { "chain": ["gemini", "gemini-app", "codex", "agy"], "effort": "medium", "why": "default" }
+    "web-research": {
+      "chain": [
+        "perplexity",
+        "gemini-app",
+        "codex"
+      ],
+      "never": [
+        "gemini"
+      ],
+      "effort": "medium",
+      "noDisk": true,
+      "why": "needs live web: the app has Google Search grounding; free Gemini CLI keys hit 429 on Google Search, so no gemini here"
+    },
+    "big-read": {
+      "chain": [
+        "gemini-app",
+        "groq",
+        "gemini",
+        "agy"
+      ],
+      "effort": "medium",
+      "why": "huge input: the app takes the largest files; split into chunks for the CLI keys"
+    },
+    "summarize": {
+      "chain": [
+        "gemini",
+        "groq",
+        "gemini-app",
+        "codex",
+        "agy",
+        "local"
+      ],
+      "effort": "low",
+      "why": "cheap and simple"
+    },
+    "extract": {
+      "chain": [
+        "gemini",
+        "gemini-app",
+        "codex"
+      ],
+      "effort": "low",
+      "why": "mechanical"
+    },
+    "qa": {
+      "chain": [
+        "gemini",
+        "codex",
+        "gemini-app",
+        "local"
+      ],
+      "effort": "low",
+      "why": "short question"
+    },
+    "second-opinion": {
+      "chain": [
+        "gemini-app",
+        "groq",
+        "gemini",
+        "codex"
+      ],
+      "effort": "high",
+      "why": "wants the strongest reasoning that is free"
+    },
+    "code-edit": {
+      "chain": [
+        "codex"
+      ],
+      "effort": "medium",
+      "edit": true,
+      "why": "only Codex may change files"
+    },
+    "image": {
+      "chain": [
+        "codex"
+      ],
+      "effort": "medium",
+      "edit": true,
+      "why": "Codex has $imagegen"
+    },
+    "general": {
+      "chain": [
+        "gemini",
+        "groq",
+        "gemini-app",
+        "codex",
+        "agy",
+        "local"
+      ],
+      "effort": "medium",
+      "why": "default"
+    },
+    "code-propose": {
+      "chain": [
+        "codex",
+        "groq",
+        "gemini",
+        "local"
+      ],
+      "effort": "medium",
+      "textOnly": true,
+      "why": "proposed code or a diff as TEXT; nothing is written to disk. To really change files use code-edit (Codex)"
+    },
+    "review": {
+      "chain": [
+        "codex",
+        "gemini-app",
+        "gemini"
+      ],
+      "effort": "high",
+      "why": "code or document review: Codex and the free Gemini reasoners"
+    }
   },
-
   "models": {
     "gemini": {
       "_about": "Candidate models per effort, tried in order; a model that is gone (404) or out of quota is skipped automatically. Check yours with: gemini-keys models",
-      "low": ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-      "medium": ["gemini-3.6-flash", "gemini-3-flash-preview", "gemini-3.5-flash-lite"],
-      "high": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview"]
+      "low": [
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite"
+      ],
+      "medium": [
+        "gemini-3.6-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite"
+      ],
+      "high": [
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
+        "gemini-3-flash-preview"
+      ]
     },
     "gemini-app": {
       "_about": "lite / flash / pro = the 1st / 2nd / 3rd entry of the app's model menu; think = the thinking level. high uses flash with high thinking by default because pro is locked on some plans; set high.model to pro if yours has it.",
-      "low": { "model": "lite", "think": "low" },
-      "medium": { "model": "flash", "think": "medium" },
-      "high": { "model": "flash", "think": "high" }
+      "low": {
+        "model": "lite",
+        "think": "low"
+      },
+      "medium": {
+        "model": "flash",
+        "think": "medium"
+      },
+      "high": {
+        "model": "flash",
+        "think": "high"
+      }
     },
     "perplexity-app": {
       "_about": "Model for the Perplexity web robot, by name as in its Model menu (Best = Perplexity decides). The choice sticks in the profile, so every job sets it. Models your plan locks are skipped.",
@@ -92,12 +350,59 @@
     },
     "codex": {
       "_about": "An empty model means Codex's own default. effort is Codex's reasoning effort (low, medium, high, xhigh).",
-      "low": { "model": "", "effort": "low" },
-      "medium": { "model": "", "effort": "medium" },
-      "high": { "model": "", "effort": "high" }
+      "low": {
+        "model": "",
+        "effort": "low"
+      },
+      "medium": {
+        "model": "",
+        "effort": "medium"
+      },
+      "high": {
+        "model": "",
+        "effort": "high"
+      }
+    },
+    "groq": {
+      "_about": "OpenAI-compatible model ids per effort, tried in order (fallback list). Check names against GET /openai/v1/models when the key exists.",
+      "low": [
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b"
+      ],
+      "medium": [
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b"
+      ],
+      "high": [
+        "openai/gpt-oss-120b",
+        "qwen/qwen3.8-27b"
+      ]
+    },
+    "local": {
+      "_about": "llama.cpp-style servers ignore the name; set the real one if yours checks it.",
+      "low": [
+        "qwen"
+      ],
+      "medium": [
+        "qwen"
+      ],
+      "high": [
+        "qwen"
+      ]
+    },
+    "oracle": {
+      "low": [
+        "oracle-model"
+      ],
+      "medium": [
+        "oracle-model"
+      ],
+      "high": [
+        "oracle-model"
+      ]
     }
   },
-
   "limits": {
     "gemini_chunk_kb": 300,
     "gemini_max_input_kb": 400,
@@ -110,9 +415,16 @@
     "codex_idle_seconds": 480,
     "codex_timeout_seconds": 1800,
     "agy_max_inline_kb": 20,
-    "park_hours": { "limit": 5, "busy": 0.25, "model_gone": 24, "auth": 1, "agy_limit": 24, "key_rejected": 24 }
+    "park_hours": {
+      "limit": 5,
+      "busy": 0.25,
+      "model_gone": 24,
+      "auth": 1,
+      "agy_limit": 24,
+      "key_rejected": 24
+    },
+    "local_probe_seconds": 2
   },
-
   "triggers": {
     "web": "latest|newest|current|today|recent|news|research|what.?s new|this (week|month|year)|nowadays|price|prices|release|version|changelog|search the web|look up|online|documentation|docs for|who is|when did|202[6-9]",
     "edit": "edit|change|rename|refactor|implement|fix|add a|create a file|write a script|apply|patch|rewrite",

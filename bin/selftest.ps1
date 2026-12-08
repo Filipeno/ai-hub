@@ -8,6 +8,7 @@ param([switch]$Quick)
 . "$PSScriptRoot\lib\hub.ps1"
 $Hub = $script:Hub
 $cfg = Get-HubConfig
+. (Join-Path $PSScriptRoot 'libopenai-compat.ps1')
 function On([string]$n) { Test-HelperEnabled $n $cfg }   # only test the AIs this install connected
 $work = Join-Path $Hub 'files\selftest'
 $tmp = Join-Path $work 'tmp'
@@ -25,7 +26,7 @@ function Test-Helper([string]$name, [hashtable]$extra = @{}) {
     $out = Join-Path $tmp "$name.md"
     Remove-Item $out -ErrorAction SilentlyContinue
     $t = Get-Date
-    $log = & (Join-Path $PSScriptRoot 'ask.ps1') -Helper $name -NoFallback -Effort low -Dir $tmp -Out $out -Task $(if ($extra.InputFile) { 'Reply with just the answer word from the attached file.' } else { 'Reply with just the word: ok' }) @extra 2>&1 | Out-String
+    $log = & (Join-Path $PSScriptRoot 'ask.ps1') -Helper $name -NoFallback -SkipCheck -Effort low -Dir $tmp -Out $out -Task $(if ($extra.InputFile) { 'Reply with just the answer word from the attached file.' } else { 'Reply with just the word: ok' }) @extra 2>&1 | Out-String
     $secs = [int]((Get-Date) - $t).TotalSeconds
     $answer = if (Test-Path $out) { (Get-Content $out -Raw).Trim() } else { '' }
     $ok = $answer -match '\bok\b'
@@ -49,6 +50,12 @@ if (On 'codex') {
 if (-not $Quick) {
     if (On 'gemini-app') { Test-Helper 'gemini-app' @{ NoDisk = $true; InputFile = $probe } }
     if (On 'perplexity') { Test-Helper 'perplexity' @{ NoDisk = $true; InputFile = $probe } }
+}
+# OpenAI-compatible helpers: a missing key, a server that is not running, a disabled or parked helper is a WARN (skipped), never a failure.
+$oacRoute = Get-Content (Join-Path $Hub 'routing.json') -Raw | ConvertFrom-Json -AsHashtable
+foreach ($n in @($oacRoute.helpers.Keys | Where-Object { $oacRoute.helpers[$_].openai_compat -and (On $_) })) {
+    $o = Test-OACSelf $oacRoute $n $tmp
+    $results[$n] = [ordered]@{ ok = ($o.status -ne 'fail'); warn = ($o.status -eq 'skip'); seconds = 0; detail = Clean $o.detail }
 }
 # A helper can fail for a minute (PC just woke, network, another session editing hub scripts): retest failures once before reporting.
 $retry = @($results.Keys | Where-Object { -not $results[$_].ok })
