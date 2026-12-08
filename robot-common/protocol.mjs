@@ -49,24 +49,40 @@ export function doneInstruction (bot) {
 }
 
 // ---- permission cards ----
+// Fail closed. A card is auto-allowed only when its WHOLE text equals a known template of that bot AND the button is Allow/Yes/Approve/Continue.
+// Anything else (an unknown card, a card that mixes a known phrase with other words, a risky word) pauses: the boss AI reads it and decides.
 const ALLOW_BUTTONS = /^(allow|yes|approve|continue)$/i
 const RISKS = [
-  ['money', /\b(pay|payment|paid|buy|purchase|subscribe|subscription|upgrade|checkout|billing|credit card|price|invoice|spend|charge)\b|[$€£]\s?\d/i],
-  ['delete', /\b(delete|remove|trash|erase|wipe|discard|empty (the )?(folder|trash|bin)|overwrite)\b/i],
-  ['github', /\b(github|git push|push to|pull request|merge|commit(s)? to|repository (write|access))\b/i],
-  ['publish', /\b(publish|post (to|on)|share (it )?(publicly|with)|send (an? )?(e-?mail|message|invite)|tweet|deploy|release)\b/i],
-  ['account', /\b(password|passcode|2fa|two-factor|verification code|account settings?|add (a )?user|remove (a )?user|api key|access token|sign in|log ?in)\b/i],
-  ['install', /\b(install|executable|\.exe\b|\.msi\b|download and run|run (a )?(script|installer))\b/i]
+  ['money', /\b(pay|payment|paid|buy|purchase|purchases|subscribe|subscription|upgrade|checkout|billing|credit card|price|invoice|spend|charge)\b|[$€£]\s?\d/i],
+  ['delete', /\b(delete|deletes|deleting|remove|trash|erase|wipe|discard|overwrite|empty (the )?(folder|trash|bin))\b/i],
+  ['github', /\b(github|git|push|pull request|merge|commits?|repository|repo)\b/i],
+  ['publish', /\b(publish|post|posting|deploy|release|tweet|public|publicly|visibility)\b/i],
+  ['share', /\b(share|shares|sharing|shared|invite|ownership|owner)\b|permissions?\b.*\b(change|grant|transfer|update)|\b(change|grant|transfer|update)\b.*permissions?\b/i],
+  ['send', /\b(send|sends|sending|e-?mail|emails|message|messages|reply|forward)\b/i],
+  ['execute', /\b(run|runs|running|execute|executes|executing|command|script|installer|install|\.exe|\.msi)\b/i],
+  ['account', /\b(password|passcode|2fa|two-factor|verification code|account settings?|add (a )?user|remove (a )?user|api key|access token|sign in|log ?in)\b/i]
 ]
-const ROUTINE = /\b(google drive|drive|file|files|folder|workspace|tool|search|web|browse|fetch|read|write|command|connected account|gmail|calendar|docs?)\b/i
+// Exact card texts per bot (compared after trimming, collapsing spaces and dropping a final "?" or "."). Add a template only after seeing the real card.
+const TEMPLATES = {
+  muse: [
+    /^allow muse to (access|use|read from|upload to) google drive$/i,
+    /^allow muse to (access|use) (my )?drive files$/i,
+    /^allow access to this file$/i,
+    /^allow muse to search the web$/i,
+    /^allow muse to use (gmail|google calendar|google drive)$/i
+  ],
+  'gemini-app': [/^allow gemini to (access|use|read) (your )?google drive( files)?$/i],
+  'perplexity-app': [/^allow perplexity to (access|use|read) (your )?google drive( files)?$/i]
+}
+const normCard = t => String(t ?? '').replace(/\s+/g, ' ').trim().replace(/[?.!]+$/, '')
 
-export function classifyCard (card) {
-  const text = String(card?.text ?? '').replace(/\s+/g, ' ').trim()
+export function classifyCard (card, bot = 'muse') {
+  const text = normCard(card?.text)
   const button = String(card?.button ?? '').trim()
   for (const [risk, rx] of RISKS) if (rx.test(text)) return { verdict: 'pause', risk, reason: `card mentions ${risk}` }
   if (!ALLOW_BUTTONS.test(button)) return { verdict: 'pause', risk: 'unknown', reason: `button "${button}" is not Allow, Yes, Approve or Continue` }
-  if (!ROUTINE.test(text)) return { verdict: 'pause', risk: 'unknown', reason: 'card is not a recognised routine permission' }
-  return { verdict: 'allow', risk: null, reason: 'routine permission' }
+  if (!(TEMPLATES[bot] ?? []).some(rx => rx.test(text))) return { verdict: 'pause', risk: 'unknown', reason: 'card text is not a known routine template for this bot' }
+  return { verdict: 'allow', risk: null, reason: 'known routine template' }
 }
 
 // ---- real questions ----
@@ -82,7 +98,7 @@ export function decide (obs, bot) {
   const text = obs?.text ?? ''
   if (isDone(text, bot)) return { action: 'done', reason: 'done phrase' }
   for (const card of obs?.cards ?? []) {
-    const c = classifyCard(card)
+    const c = classifyCard(card, bot)
     if (c.verdict === 'allow') return { action: 'allow', reason: c.reason, card }
     return { action: 'blocked', kind: 'permission', risk: c.risk, escalate: true, reason: c.reason, card }
   }
