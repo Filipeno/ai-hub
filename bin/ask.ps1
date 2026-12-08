@@ -71,6 +71,9 @@ if ($AnswerId) {
     $DriveFile = @($saved.driveFile | Where-Object { $_ }); $Kind = "$($saved.kind)"; $Effort = "$($saved.effort)"; $InputFile = "$($saved.inputFile)"
     if (-not $Thread -and $saved.thread) { $Thread = "$($saved.thread)" }   # a question re-run keeps its thread
     if (-not $Kind) { $Kind = 'general' }
+    # A resumed job keeps its privacy flags. A question file without them (older format) is treated as private: fail closed.
+    $Private = if ($saved.PSObject.Properties['private']) { [bool]$saved.private } else { $true }
+    if ($saved.PSObject.Properties['noFallback']) { $NoFallback = [bool]$saved.noFallback }
     $qa = @($saved.qa | Where-Object { $_ }) + @([pscustomobject]@{ q = $saved.question; a = $Answer })
     Remove-Item $qFile
     Get-ChildItem (Join-Path $hub 'inbox\claude') -Filter "*$AnswerId*.md" -ErrorAction SilentlyContinue |
@@ -315,7 +318,7 @@ function Invoke-Helper([string]$who) {
                 $cfg = $route.models.codex[$Effort]
                 # A generated files\... directory is an output folder, not a Codex workspace. Recent Codex CLIs can fail
                 # workspace routing discovery there; keep explicit project directories unchanged and use the hub workspace for defaults.
-                $codexDir = if ($Dir.StartsWith((Join-Path $hub 'files'), [System.StringComparison]::OrdinalIgnoreCase)) { $hub } else { $Dir }
+                $codexDir = if ($Mode -ne 'edit' -and $Dir.StartsWith((Join-Path $hub 'files'), [System.StringComparison]::OrdinalIgnoreCase)) { $hub } else { $Dir }   # edit mode: Codex writes ONLY inside its job folder
                 # --ignore-user-config: hub jobs need none of the MCP servers, plugins or hooks of the Codex app (Figma, Cloudflare,
                 # Context7 ... fail with AuthRequired, Blender/Roblox try to connect). Login still comes from CODEX_HOME.
                 $cargs = @('exec', '--ignore-user-config') + (Get-CodexSandboxArgs) + @('--skip-git-repo-check', '-s', $(if ($Mode -eq 'edit') { 'workspace-write' } else { 'read-only' }), '-C', $codexDir, '-o', $Out,
@@ -506,7 +509,7 @@ function Invoke-Helper([string]$who) {
 # Saves a helper's question and tells the caller. The boss AI answers it, or asks the user.
 function Save-Question([string]$who, [string]$question) {
     $id = (Get-Date).ToString('yyyyMMdd-HHmmss') + "-$who"
-    [pscustomobject]@{ id = $id; helper = $who; mode = $Mode; dir = $Dir; out = $Out; task = $Task; driveFile = $DriveFile; kind = $Kind; effort = $Effort; inputFile = $InputFile; thread = $Thread; qa = $qa; question = $question } |
+    [pscustomobject]@{ id = $id; helper = $who; mode = $Mode; dir = $Dir; out = $Out; task = $Task; driveFile = $DriveFile; kind = $Kind; effort = $Effort; inputFile = $InputFile; thread = $Thread; private = [bool]$Private; noFallback = [bool]$NoFallback; qa = $qa; question = $question } |
         ConvertTo-Json -Depth 5 | Set-Content (Join-Path $questionDir "$id.json")
     $msg = @"
 # Question from $who
@@ -517,7 +520,7 @@ $question
 $Task
 ## How to answer
 The boss AI answers if it knows; otherwise it asks the user. Then run:
-pwsh -NoProfile -File D:\ai-hub\bin\ask.ps1 -AnswerId $id -Answer "<answer>"
+pwsh -NoProfile -File "$hub\bin\ask.ps1" -AnswerId $id -Answer "<answer>"
 (You can also run: ask-answer $id "<answer>")
 "@
     Set-Content (Join-Path $hub "inbox\claude\$((Get-Date).ToString('yyyy-MM-dd-HHmm'))-from-$who-question-$id.md") $msg

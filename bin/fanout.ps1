@@ -18,7 +18,8 @@ param(
     [int]$MaxChunks = 8,
     [int]$ChunkKb = 0,
     [int]$Workers = 4,
-    [string]$Resume
+    [string]$Resume,
+    [switch]$Private   # input must not leave the PC: only helpers marked private in routing.json take part; never falls back to gemini
 )
 . "$PSScriptRoot\lib\hub.ps1"
 . "$PSScriptRoot\lib\collect.ps1"
@@ -39,6 +40,7 @@ if ($Resume) {
     if (-not (Test-Path "$work\state.json")) { Write-Output "ERROR: no fanout job $Resume."; exit 2 }
     $st = Get-Content "$work\state.json" -Raw | ConvertFrom-Json
     $Task = $st.task; $Out = $st.out; $Kind = $st.kind; $Effort = $st.effort; $Reduce = $st.reduce; $n = [int]$st.chunks
+    if ($st.private) { $Private = [switch]$true }   # a resumed private job stays private
     $jobId = $Resume
 } else {
     if (-not ($Task -and $Source -and $Out)) { Write-Output 'ERROR: -Task, -Source and -Out are required (or -Resume <id>).'; exit 2 }
@@ -78,7 +80,7 @@ if ($Resume) {
     $work = Join-Path $hub "files\fanout\$jobId"
     New-Item -ItemType Directory -Force $work | Out-Null
     for ($i = 0; $i -lt $n; $i++) { Set-Content (Join-Path $work ('c{0:00}.in.txt' -f ($i + 1))) $chunks[$i] -Encoding UTF8 }
-    [pscustomobject]@{ task = $Task; out = $Out; kind = $Kind; effort = $Effort; reduce = $Reduce; chunks = $n; chunkKb = $ChunkKb; files = $files.Count; skipped = $skipped } |
+    [pscustomobject]@{ task = $Task; out = $Out; kind = $Kind; effort = $Effort; reduce = $Reduce; chunks = $n; chunkKb = $ChunkKb; files = $files.Count; skipped = $skipped; private = [bool]$Private } |
         ConvertTo-Json | Set-Content "$work\state.json"
     Write-Output "Job $jobId : $($files.Count) files, $n chunk(s) of up to $ChunkKb KB, $skipped file(s) skipped for safety."
 }
@@ -89,7 +91,11 @@ $lanes = @($kindInfo.chain | Where-Object { $_ -ne 'agy' -and -not (Test-Parked 
 # OpenAI-compatible helpers (groq, local) take small inputs only: skip them as lanes when a chunk is bigger than their max_input_kb.
 $laneKb = if ($ChunkKb) { [int]$ChunkKb } else { [int]$st.chunkKb }
 $lanes = @($lanes | Where-Object { -not ($route.helpers[$_].openai_compat -and [int]$route.helpers[$_].max_input_kb -lt $laneKb) })
-if ($lanes.Count -eq 0) { $lanes = @('gemini') }
+if ($Private) {
+    $lanes = @($lanes | Where-Object { $route.helpers[$_].private })
+    if ($lanes.Count -eq 0) { Write-Output 'ERROR: -Private: no private helper (see routing.json) is ready for this kind and chunk size. Nothing was sent anywhere.'; exit 2 }
+} elseif ($lanes.Count -eq 0) { $lanes = @('gemini') }
+$pv = if ($Private) { @('-Private') } else { @() }
 
 $todo = 1..$n | Where-Object { -not (Test-Path (Join-Path $work ('c{0:00}.md' -f $_))) }
 if ($todo.Count -eq 0) { Write-Output 'All chunks already have answers.' }
@@ -99,7 +105,7 @@ else {
         $i = $_; $lane = ($using:lanes)[($i - 1) % ($using:lanes).Count]
         $c = '{0:00}' -f $i
         $brief = "$($using:Task)`n`n" + (($using:mapRule) -f $i)
-        $o = & $using:ask -Helper $lane -Kind $using:Kind -Effort $using:Effort -Dir $using:work -Out "$using:work\c$c.md" -InputFile "$using:work\c$c.in.txt" -Task $brief -NoDisk 2>&1 | Out-String
+        $o = $pv = $using:pv; & $using:ask @pv -Helper $lane -Kind $using:Kind -Effort $using:Effort -Dir $using:work -Out "$using:work\c$c.md" -InputFile "$using:work\c$c.in.txt" -Task $brief -NoDisk 2>&1 | Out-String
         [pscustomobject]@{ chunk = $i; lane = $lane; code = $LASTEXITCODE; text = $o.Trim() }
     }
     foreach ($r in ($results | Sort-Object chunk)) {
@@ -122,7 +128,7 @@ if ($n -eq 1) { Copy-Item (Join-Path $work 'c01.md') $Out -Force; Write-Output "
 $parts = 1..$n | ForEach-Object { "## Part $_`n" + (Get-Content (Join-Path $work ('c{0:00}.md' -f $_)) -Raw) }
 Set-Content "$work\partials.md" ($parts -join "`n`n") -Encoding UTF8
 $combine = if ($Reduce) { $Reduce } else { "Combine the partial answers into one final answer. Remove duplicates, keep the file names, mention contradictions between parts, and drop parts that say NOTHING RELEVANT." }
-$o = & $ask -Kind summarize -Effort $Effort -Dir $work -Out $Out -InputFile "$work\partials.md" -NoDisk -Task "The question was: $Task`n`n$combine" 2>&1 | Out-String
+$o = & $ask @pv -Kind summarize -Effort $Effort -Dir $work -Out $Out -InputFile "$work\partials.md" -NoDisk -Task "The question was: $Task`n`n$combine" 2>&1 | Out-String
 $o.Trim() -split "`n" | Select-Object -Last 1 | ForEach-Object { Write-Output "combine: $_" }
 if ($LASTEXITCODE -ne 0) { Write-Output "Combine step failed; the partial answers are in $work\partials.md. Run fanout.ps1 -Resume $jobId to retry the combine."; exit $LASTEXITCODE }
 Write-Output "OK out=$Out ($n chunks, job $jobId)"

@@ -65,9 +65,9 @@ if ($chunks -gt 8) { $warning = "Source makes $chunks chunks (limit 8 per job, a
 $privArg = if ($Private) { ' -Private' } else { '' }
 $srcArg = if ($Source) { ' -Source ' + (($Source | ForEach-Object { '"' + $_ + '"' }) -join ',') } else { '' }
 $command = if (-not $handoff) { '(answer it yourself)' }
-elseif ($chunks -gt 1) { "pwsh -NoProfile -File `"$hub\bin\fanout.ps1`" -Task `"<question>`"$srcArg -Kind $Kind -Effort $Effort -Out `"$hub\files\<job>\answer.md`"" }
-elseif ($Kind -in 'code-edit', 'image') { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort -Mode edit -Dir `"<project dir>`" -Out `"$hub\files\<job>\answer.md`" -Task `"<brief>`"" }
-elseif ($files.Count -gt 0) { "pwsh -NoProfile -File `"$hub\bin\fanout.ps1`" -Task `"<question>`"$srcArg -Kind $Kind -Effort $Effort -Out `"$hub\files\<job>\answer.md`"   (one chunk, so one request)" }
+elseif ($chunks -gt 1) { "pwsh -NoProfile -File `"$hub\bin\fanout.ps1`" -Task `"<question>`"$srcArg -Kind $Kind -Effort $Effort$privArg -Out `"$hub\files\<job>\answer.md`"" }
+elseif ($Kind -in 'code-edit', 'image') { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort$privArg -Mode edit -Dir `"<project dir>`" -Out `"$hub\files\<job>\answer.md`" -Task `"<brief>`"" }
+elseif ($files.Count -gt 0) { "pwsh -NoProfile -File `"$hub\bin\fanout.ps1`" -Task `"<question>`"$srcArg -Kind $Kind -Effort $Effort$privArg -Out `"$hub\files\<job>\answer.md`"   (one chunk, so one request)" }
 else { "pwsh -NoProfile -File `"$hub\bin\ask.ps1`" -Kind $Kind -Effort $Effort$privArg -Dir `"$hub`" -Out `"$hub\files\<job>\answer.md`" -Task `"<brief>`"" }
 
 [ordered]@{
