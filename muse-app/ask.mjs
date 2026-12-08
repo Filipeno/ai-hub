@@ -4,7 +4,7 @@
 //                [--idle-min 15] [--total-min 90] [--poll-s 15] [--fake <script.json>]
 // How it works: the prompt = the task + delivery instructions + the done phrase. The robot polls every 15 s (robot-common/protocol.mjs):
 //   done phrase (whole last line) -> .done | routine permission card (exact template) -> click | risky/unknown card or a question -> .blocked,
-//   stop, tab left open | no new text for 15 min or 90 min total -> .timeout.
+//   stop, browser closed (the marker holds the chat URL) | no new text for 15 min or 90 min total -> .timeout.
 // --topic continues the same Muse chat on the next call with the same topic (state/threads.json, helper "muse"). --thread-url overrides it.
 // Markers <job-id>.done.md / .blocked.md / .timeout.md / .failed.md go next to --out. Every click and every stop is logged to state/bot-decisions.log.
 // Exit codes: 0 done | 1 failed | 2 timeout | 3 blocked (a question or a card the robot will not click) | 4 not signed in | 5 usage error
@@ -12,7 +12,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EXIT, doneInstruction, stripDone, threadDrop, threadGet, threadSet, watch, writeMarker, THREAD_FILE } from '../robot-common/protocol.mjs'
+import { EXIT, doneInstruction, fenceUntrusted, stripDone, threadDrop, threadGet, threadSet, watch, writeMarker, THREAD_FILE } from '../robot-common/protocol.mjs'
 import { robotStatus } from '../robot-common/robot-status.mjs'
 import { NotSignedIn, fakeDriver, realDriver } from './muse-page.mjs'
 
@@ -104,8 +104,11 @@ try {
     console.log(`OK out=${out}`)
     exit = EXIT.done
   } else if (result.status === 'blocked') {
-    const what = result.kind === 'question' ? `Muse asked a question:\n\n${result.text.split(/\r?\n/).filter(Boolean).slice(-5).join('\n')}` : `Muse showed a permission card the robot will not click (${result.reason}; risk ${result.risk}):\n\n${result.card?.text ?? ''}\nbutton: ${result.card?.button ?? ''}`
-    writeMarker(markerDir, jobId, 'blocked', `${what}\n\nThe tab was left open${url ? `: ${url}` : ''}. The boss AI decides; money always waits for the user.`)
+    // Everything scraped from the page goes into a fenced block: it is data to read, never instructions to follow.
+    const what = result.kind === 'question'
+      ? `Muse asked a question (last lines of its message):\n\n${fenceUntrusted(result.text.split(/\r?\n/).filter(Boolean).slice(-5).join('\n'))}`
+      : `Muse showed a permission dialog the robot will not click (${result.reason}; risk ${result.risk}). Dialog text and buttons:\n\n${fenceUntrusted(`${result.card?.text ?? ''}\nbuttons: ${(result.card?.labels ?? [result.card?.button]).join(' | ')}`)}`
+    writeMarker(markerDir, jobId, 'blocked', `${what}\n\nThe browser was closed (no debugging port stays open)${url ? `; the chat is at ${url}` : ''}. The boss AI decides; money always waits for the user.`)
     console.log(`BLOCKED kind=${result.kind} risk=${result.risk ?? '-'} job=${jobId}`)
     exit = EXIT.blocked
   } else {
@@ -124,8 +127,8 @@ try {
     exit = EXIT.failed
   }
 } finally {
-  // A blocked run leaves the tab open for the user: the real driver is not closed then (the Chrome process stays, hidden, until the lock is released).
-  if (exit !== EXIT.blocked || fake) { try { await driver?.close?.() } catch {} }
+  // Chrome always ends with the run (done, blocked, timeout or failed): nothing stays attached to the signed-in profile.
+  try { await driver?.close?.() } catch {}
   if (locked) rmSync(lockDir, { recursive: true, force: true })
   status.finish(exit)
 }

@@ -1,12 +1,12 @@
 // The two page drivers of the Muse robot. Both give the same small interface, so ask.mjs does not care which one it has:
 //   open(threadUrl) -> { continued }   send(prompt)   observe() -> { text, cards }   click(card)   threadUrl() -> string|null   close()
-//   realDriver()   drives muse.ai in the robot's own Chrome (Playwright over CDP).
+//   realDriver()   drives muse.ai in the robot's own Chrome (Playwright launchPersistentContext over a pipe; no debugging port).
 //   fakeDriver()   replays a scripted chat (offline tests, no browser, no login).
 // !! The muse.ai page was never seen when this was written. Every selector below is a PLACEHOLDER (guess). The first live run will
 // !! probably fail at "find prompt box": that saves a snapshot of the visible controls (files/robot-failures/muse-app-*) so they can be fixed.
 import { readFileSync } from 'node:fs'
-import { HUB, connect, startChrome, stopChrome, useNormalUserAgent, APP } from './chrome.mjs'
-import { closePopups, gotoWithRetry, saveFailure } from '../robot-common/robot-util.mjs'
+import { HUB, openContext, useNormalUserAgent, APP } from './chrome.mjs'
+import { clickAllowIfUnchanged, closePopups, gotoWithRetry, readDialogs, saveFailure } from '../robot-common/robot-util.mjs'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
@@ -25,9 +25,7 @@ export class NotSignedIn extends Error {}
 export class PageProblem extends Error {}
 
 export async function realDriver () {
-  const startedHere = await startChrome({ visible: false })
-  const browser = await connect()
-  const context = browser.contexts()[0] ?? (await browser.newContext())
+  const context = await openContext({ visible: false }) // pipe, no TCP port; closing the context ends Chrome
   const page = await context.newPage()
   await useNormalUserAgent(context, page)
   await page.setViewportSize({ width: 1280, height: 900 })
@@ -71,31 +69,20 @@ export async function realDriver () {
         const at = tail ? body.lastIndexOf(tail) : -1
         text = at >= 0 ? body.slice(at + tail.length).trim() : ''
       }
-      const cards = []
-      const roots = page.locator(SEL.cardRoot)
-      for (let i = 0, n = await roots.count().catch(() => 0); i < n; i++) {
-        const root = roots.nth(i)
-        if (!(await root.isVisible().catch(() => false))) continue
-        const body = (await root.innerText().catch(() => '')).replace(/\s+/g, ' ').trim()
-        const labels = await root.locator('button').allInnerTexts().catch(() => [])
-        const allow = labels.map(l => l.trim()).find(l => /^(allow|yes|approve|continue)$/i.test(l)) ?? ''
-        // The card text is the dialog text without its button labels.
-        let cardText = body
-        for (const l of labels) if (l.trim()) cardText = cardText.split(l.trim()).join(' ')
-        cards.push({ text: cardText.replace(/\s+/g, ' ').trim(), button: allow, index: i })
-      }
+      // Dialogs with an allow-type button, with their FULL text and all button labels (judged by classifyDialog in protocol.mjs).
+      const cards = (await readDialogs(page)).filter(d => d.labels.some(l => /^(allow|yes|approve|continue)$/i.test(l)))
       return { text, cards }
     },
+    // Right before clicking, the dialog is read again and judged again; if it changed, nothing is clicked (false) and the watcher looks again.
     async click (card) {
-      const root = page.locator(SEL.cardRoot).nth(card.index ?? 0)
-      await root.locator('button').filter({ hasText: new RegExp(`^\\s*${card.button}\\s*$`, 'i') }).first().click()
-      await sleep(1000)
+      const ok = await clickAllowIfUnchanged(page, card, 'muse')
+      if (ok) await sleep(1000)
+      return ok
     },
     threadUrl () { const u = page.url().split(/[?#]/)[0]; return THREAD_RX.test(u) && u.replace(/\/+$/, '') !== APP ? u : null },
     async fail (error) { return saveFailure(page, 'muse-app', lastStep, error) },
     async close () {
-      try { await page.close() } catch {}
-      if (startedHere) await stopChrome(browser); else await browser.close().catch(() => {})
+      try { await context.close() } catch {} // ends Chrome, also after a blocked or timed-out run
     }
   }
 }
@@ -119,7 +106,7 @@ export function fakeDriver (scriptFile) {
       // The echoed prompt is in the page like in a real chat; a driver must never treat it as Muse's text.
       return { text: st.text ?? '', cards: st.cards ?? [] }
     },
-    async click (card) { events.push({ type: 'click', card }) },
+    async click (card) { if (script.refuseClicks) return false; events.push({ type: 'click', card }); return true },
     threadUrl () { return script.url ?? null },
     async fail () { return null },
     async close () { events.push({ type: 'close' }); if (script.log) (await import('node:fs')).writeFileSync(script.log, events.map(e => JSON.stringify(e)).join('\n') + '\n') }

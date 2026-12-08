@@ -1,9 +1,11 @@
 // Shared helpers for the browser robots (gemini-app, perplexity-app).
 //   closePopups(page)  close tips and pop-ups that cover the page. Only ever clicks "close"-type buttons.
 //   saveFailure(page, robot, step, error)  keep a screenshot + what was on the page, for a quick fix later.
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { classifyDialog, dialogFingerprint } from './protocol.mjs'
 
 const HUB = join(dirname(fileURLToPath(import.meta.url)), '..')
 export const FAIL_DIR = join(HUB, 'files', 'robot-failures')
@@ -83,4 +85,65 @@ export async function saveFailure(page, robot, step, error) {
   } catch {
     return null
   }
+}
+
+// Every click on a permission card and every stop is written here, so the boss AI and the user can see what a robot did on its own.
+export function logDecision (robot, line) {
+  try {
+    const dir = join(process.env.AIHUB_STATE ?? join(HUB, 'state'))
+    mkdirSync(dir, { recursive: true })
+    appendFileSync(join(dir, 'bot-decisions.log'), `${new Date().toISOString()} ${robot} ${line}\n`)
+  } catch {}
+}
+
+// ---- permission dialogs (rules in robot-common/protocol.mjs: classifyDialog) ----
+export const DIALOG_SEL = '[role="dialog"], [role="alertdialog"]'
+
+// Every visible dialog as { text: FULL text including button labels, labels: all button labels, index }. Nothing is dropped before judging.
+export async function readDialogs (page) {
+  return await race(page.evaluate(sel => {
+    const visible = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
+    const out = []
+    document.querySelectorAll(sel).forEach((root, index) => {
+      if (!visible(root)) return
+      const labels = [...root.querySelectorAll('button, [role="button"], input[type="button"], input[type="submit"], a[role="button"]')]
+        .map(b => (b.getAttribute('aria-label') || b.innerText || b.value || '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      out.push({ text: (root.innerText || '').replace(/\s+/g, ' ').trim(), labels, index })
+    })
+    return out
+  }, DIALOG_SEL), 4000, []).catch(() => [])
+}
+
+// Click the allow button of one dialog ONLY if, right now, that dialog still reads exactly as when it was judged and is still routine.
+// Returns true when clicked, false when not (the page changed, or the dialog is gone): the caller observes again and judges again.
+export async function clickAllowIfUnchanged (page, card, robot) {
+  const now = (await readDialogs(page)).find(d => d.index === card.index)
+  if (!now) return false
+  if (dialogFingerprint(now) !== dialogFingerprint(card)) return false
+  if (classifyDialog(now, robot).verdict !== 'allow') return false
+  const label = now.labels.find(l => ALLOW_LABEL.test(l))
+  const root = page.locator(DIALOG_SEL).nth(now.index)
+  const btn = root.locator('button, [role="button"], input[type="button"], input[type="submit"], a[role="button"]').filter({ hasText: new RegExp(`^\\s*${label}\\s*$`, 'i') })
+  if ((await btn.count().catch(() => 0)) !== 1) return false // not exactly one such button: do not guess
+  await btn.first().click().catch(() => {})
+  return true
+}
+const ALLOW_LABEL = /^(allow|yes|approve|continue)$/i
+
+// For the two older robots: look at the open dialogs during the wait. A dialog with an allow-type button is a permission card: a routine one is
+// clicked, anything else returns { blocked: true, ... } and the robot exits 8. Dialogs without such a button (tips, "Not now") are ignored.
+export async function handlePermissionCards (page, robot) {
+  for (const card of await readDialogs(page)) {
+    if (!card.labels.some(l => ALLOW_LABEL.test(l))) continue
+    const c = classifyDialog(card, robot)
+    if (c.verdict === 'allow') {
+      const ok = await clickAllowIfUnchanged(page, card, robot)
+      logDecision(robot, ok ? `allow card="${card.text}"` : `click refused (dialog changed) card="${card.text}"`)
+      await sleep(1000)
+      continue
+    }
+    logDecision(robot, `BLOCKED permission risk=${c.risk} reason="${c.reason}" card="${card.text}"`)
+    return { blocked: true, risk: c.risk, reason: c.reason, card }
+  }
+  return { blocked: false }
 }
