@@ -23,7 +23,7 @@
       "weak_at": ["small quota on some plans", "web research"]
     },
     "muse": {
-      "what": "Muse, Meta's personal agent on its own cloud Linux VM (not this PC). Has the user's Gmail, Google Drive and GitHub. ASYNC and MANUAL: not in any kinds chain, ask.ps1 cannot call it. Channel: a Drive-synced folder (see channel) (tasks\\ = Claude to Muse, jobs\\ = Muse to Claude, answer file next to each job). Job fields: task, kind, effort, output, thread. Code only on its own muse/* branches with a DRAFT PR (never main, never merge, never publish, never delete); Claude reviews the diff, runs tests on the PC and merges. No secrets in job files.",
+      "what": "Muse, Meta's personal agent on its own cloud Linux VM (not this PC). Has the user's Gmail, Google Drive and GitHub. ASYNC and MANUAL: not in any kinds chain, ask.ps1 cannot call it. Channel: a Drive-synced folder (see channel) (tasks\\ = Claude to Muse, jobs\\ = Muse to Claude, answer file next to each job). Job fields: task, kind, effort, output, thread. Never changes anything on GitHub (reads only). Code comes back as files in tasks/<id>.files/<repo path> on Drive; Claude applies, reviews, tests and commits. Never publishes or deletes. No secrets in job files.",
       "good_at": [
         "long-horizon planning",
         "personal context from Gmail / Drive / GitHub",
@@ -37,7 +37,7 @@
       ],
       "async": true,
       "manual": true,
-      "edits_files": "muse/* branches + draft PR only",
+      "edits_files": "files in its Drive channel only, never on GitHub",
       "private": false,
       "channel": "<Drive-synced folder>\\inbox\\muse"
     },
