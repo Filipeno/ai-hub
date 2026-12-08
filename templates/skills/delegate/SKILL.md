@@ -1,6 +1,6 @@
 ---
 name: delegate
-description: Route work to the helper AIs of the AI Hub (Perplexity, Gemini app, Gemini CLI keys, Codex, agy) and run several of them in parallel. Use on your own, without being asked, ONLY when a hand-off is better than doing it yourself: live web research, reading more than about 30 KB of files or logs, many independent chunks, an independent second opinion, an isolated code edit for Codex, image generation. Never for tiny questions, decisions the user must make, or work that needs this conversation's context. Also use when the user says "delegate", "give it to Gemini/Codex", "ask the council" or "fan out".
+description: Route work to the helper AIs of the AI Hub (Perplexity, Gemini app, Gemini CLI keys, Codex, agy, Muse) and run several of them in parallel. Use on your own, without being asked, ONLY when a hand-off is better than doing it yourself: live web research, reading more than about 30 KB of files or logs, many independent chunks, an independent second opinion, an isolated code edit for Codex, image generation. Never for tiny questions, decisions the user must make, or work that needs this conversation's context. Also use when the user says "delegate", "give it to Gemini/Codex", "ask the council" or "fan out".
 ---
 
 # Delegate: know what to send where
@@ -20,7 +20,8 @@ It prints JSON: `handoff` (true/false), `kind`, `effort`, helper `chain`, input 
 | Needs the user's choice (design, taste, publish, git) or this conversation's context | Do it yourself |
 | Needs live or recent facts (versions, prices, news, docs lookups) | `web-research`: Perplexity (cited sources, a few cents) if connected, else the Gemini app (real Google Search) |
 | Reading more than about 30 KB of files, logs or documents, or many files | `big-read` / `summarize`: Gemini app (huge context) and Gemini keys; `fanout.ps1` if it must be split |
-| Independent second opinion on a design, bug or plan | `council.ps1`: several AIs answer separately |
+| Independent second opinion on a design, bug or plan | `council.ps1`: several AIs answer separately (the `second-opinion` kind in ask.ps1 is ONE helper's answer, chain in routing.json) |
+| Pull fields out of given text, a short factual question, anything else | `extract` / `qa` / `general`: Gemini keys first, then the rest of the chain in routing.json `kinds` (route.ps1 prints it) |
 | Isolated code edit in 1-5 files, boilerplate, tests | `code-edit`: Codex only (it alone may change files) |
 | Image generation | `image`: Codex (`$imagegen`) |
 | Check or fix a helper's result | You only |
@@ -28,8 +29,8 @@ It prints JSON: `handoff` (true/false), `kind`, `effort`, helper `chain`, input 
 Never send secrets, passwords or private personal files to any helper. Free Gemini tiers may train on prompts.
 
 ## 2. The helpers
-- **perplexity**: Perplexity, by API key (pay as you go) or, when no key is saved, the user's own plan through a hidden-Chrome robot in the normal Search mode only (30 jobs a day; `-DriveFile "name"` turns on its Google Drive plugin to read named Drive files; `-InputFile` uploads a file). Live web search with cited sources (a Sources: list is appended to the answer). Costs a few cents per job and is capped per day. It cannot see the PC's disk (material goes in with `-InputFile`) and is not for big files. Effort low / medium / high maps to the API's own effort levels.
-- **gemini-app**: the Gemini web app on the user's Google AI plan through a hidden Chrome. Real Google Search, huge context, uploads (text, PDF, images), three models (fast / everyday / most capable) with thinking levels. 15-75 s per job, 25 jobs a day (safety cap), each job leaves a chat in the user's Gemini history. It cannot see the PC's disk: give it material with `-InputFile` (uploaded) or `-DriveFile "name"` (a file in the user's Google Drive; the first search match is used).
+- **perplexity**: Perplexity, by API key (pay as you go) or, when no key is saved, the user's own plan through a hidden-Chrome robot in the normal Search mode only (40 jobs a day by API key, 30 a day through the robot: `perplexity_daily_cap` / `perplexity_app_daily_cap` in routing.json; `-DriveFile "name"` turns on its Google Drive plugin to read named Drive files; `-InputFile` uploads a file). Live web search with cited sources (a Sources: list is appended to the answer). Costs a few cents per job and is capped per day. It cannot see the PC's disk (material goes in with `-InputFile`) and is not for big files. Effort low / medium / high maps to the API's own effort levels.
+- **gemini-app**: the Gemini web app on the user's Google AI plan through a hidden Chrome. Real Google Search, huge context, uploads (text, PDF, images), three models (fast / everyday / most capable) with thinking levels. By default high effort uses the everyday model with high thinking, because the most capable one is locked on some plans; set `models.gemini-app.high.model` to `pro` in routing.json if yours has it. 15-75 s per job, 25 jobs a day (safety cap), each job leaves a chat in the user's Gemini history. It cannot see the PC's disk: give it material with `-InputFile` (uploaded) or `-DriveFile "name"` (a file in the user's Google Drive; the first search match is used).
 - **gemini** (CLI on free API keys): about 20 requests per day per model per key, several keys. Fast and cheap for small jobs. Material goes in on stdin (`-InputFile`): one job is one request. No Pro model on the free tier, and Google Search hits 429.
 - **codex**: the only helper allowed to edit files. Strong at code edits, tests, images.
 - **agy** (Antigravity CLI): a small weekly quota. Last resort only.
