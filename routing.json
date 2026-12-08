@@ -86,7 +86,16 @@
         "web-research",
         "code-propose"
       ],
-      "daily_cap": 10
+      "daily_cap": 10,
+      "prefer_for": [
+        "code-propose",
+        "review",
+        "big-read",
+        "web-research",
+        "second-opinion",
+        "summarize"
+      ],
+      "prefer_note": "Send long jobs here FIRST (saves the boss AI usage); Codex (edits) and Gemini (reading) are the fallbacks when ask-muse exits 3."
     },
     "agy": {
       "what": "Antigravity CLI on your Google login. Read-only plan mode. The quota is small and resets weekly, so it is the last resort.",
