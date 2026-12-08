@@ -2,24 +2,28 @@
 //   open(threadUrl) -> { continued }   send(prompt)   observe() -> { text, cards }   click(card)   threadUrl() -> string|null   close()
 //   realDriver()   drives muse.ai in the robot's own Chrome (Playwright launchPersistentContext over a pipe; no debugging port).
 //   fakeDriver()   replays a scripted chat (offline tests, no browser, no login).
-// !! The muse.ai page was never seen when this was written. Every selector below is a PLACEHOLDER (guess). The first live run will
-// !! probably fail at "find prompt box": that saves a snapshot of the visible controls (files/robot-failures/muse-app-*) so they can be fixed.
+// Selectors come from the real muse.ai page (probed read-only 2026-12-08).
+// Muse has ONE main chat at https://muse.ai/ plus "side chats". A job must never type into the main chat: a fresh job opens
+// https://muse.ai/thread/new (the "New side chat" page; the URL becomes /thread/<id> after the first message) and checks it is empty.
 import { readFileSync } from 'node:fs'
 import { HUB, openContext, useNormalUserAgent, APP } from './chrome.mjs'
 import { clickAllowIfUnchanged, closePopups, gotoWithRetry, readDialogs, saveFailure } from '../robot-common/robot-util.mjs'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+export const NEW_CHAT_URL = `${APP}/thread/new`
 
-// ---- PLACEHOLDER selectors: adjust after the first live run ----
 export const SEL = {
-  composer: 'textarea, [contenteditable="true"], [role="textbox"]',
-  // Messages written by Muse, newest last. First selector that matches anything wins.
-  museMessages: ['[data-message-author-role="assistant"]', '[data-role="assistant"]', '[class*="assistant" i][class*="message" i]', '[class*="message" i][class*="muse" i]'],
-  // Permission cards are dialogs for now; a card inside the chat would need its own selector.
+  composer: 'textarea[aria-label="Message"], textarea[placeholder="Message"]',
+  // Every chat bubble group is a div[data-message-item] with data-message-role = user | assistant.
+  message: '[data-message-item="true"]',
+  // Fallback new-chat path: the chat switcher popover has a "New side chat" button.
+  chatSwitcher: '[data-testid="hatch-chat-switcher-trigger"]',
+  newChatButtonName: 'New side chat',
   cardRoot: '[role="dialog"], [role="alertdialog"]',
   signedOut: 'a[href*="login"], a[href*="sign-in"], a[href*="signin"], button:has-text("Sign in"), button:has-text("Log in")'
 }
-export const THREAD_RX = /^https:\/\/([a-z0-9-]+\.)?muse\.ai\/[^\s?#]+$/
+// A saved conversation: https://muse.ai/thread/<id> (never /thread/new, never the main chat at /).
+export const THREAD_RX = /^https:\/\/muse\.ai\/thread\/(?!new$)[A-Za-z0-9_-]+$/
 
 export class NotSignedIn extends Error {}
 export class PageProblem extends Error {}
@@ -36,15 +40,30 @@ export async function realDriver () {
   return {
     async open (threadUrl) {
       step('opening')
+      const msgCount = () => page.locator(SEL.message).count().catch(() => 0)
       let continued = false
       if (threadUrl && THREAD_RX.test(threadUrl)) {
         try { await gotoWithRetry(page, threadUrl); await sleep(3000); continued = (await page.locator(SEL.composer).count()) > 0 && THREAD_RX.test(page.url().split(/[?#]/)[0]) } catch { continued = false }
       }
-      if (!continued) { await gotoWithRetry(page, APP); await sleep(3000) }
+      if (!continued) {
+        step('new chat')
+        await gotoWithRetry(page, NEW_CHAT_URL); await sleep(3000)
+      }
       if ((await page.locator(SEL.signedOut).count().catch(() => 0)) > 0 && (await page.locator(SEL.composer).count().catch(() => 0)) === 0) throw new NotSignedIn('not signed in')
       await closePopups(page)
       step('find prompt box')
-      await composer().waitFor({ state: 'visible', timeout: 30000 }).catch(() => { throw new PageProblem('find prompt box: no visible composer (placeholder selector)') })
+      await composer().waitFor({ state: 'visible', timeout: 30000 }).catch(() => { throw new PageProblem('find prompt box: no visible composer') })
+      if (!continued) {
+        // Verify an empty new chat. If the URL did not hold, use the chat switcher's "New side chat" button once.
+        const isNew = async () => page.url().split(/[?#]/)[0].replace(/\/+$/, '') === NEW_CHAT_URL && (await msgCount()) === 0
+        if (!(await isNew())) {
+          await page.locator(SEL.chatSwitcher).click({ timeout: 10000 }).catch(() => {})
+          await sleep(1000)
+          await page.getByRole('button', { name: SEL.newChatButtonName }).first().click({ timeout: 10000 }).catch(() => {})
+          await sleep(3000)
+        }
+        if (!(await isNew())) throw new PageProblem(`new chat: not in an empty new conversation (url ${page.url().split(/[?#]/)[0]}, messages ${await msgCount()})`)
+      }
       return { continued }
     },
     async send (prompt) {
@@ -57,21 +76,16 @@ export async function realDriver () {
       await page.keyboard.press('Enter')
     },
     async observe () {
-      // Muse's own messages. Fallback when no message selector matches: the page text after our own prompt (so the echoed prompt never counts).
-      let text = ''
-      for (const sel of SEL.museMessages) {
-        const n = await page.locator(sel).count().catch(() => 0)
-        if (n > 0) { text = (await page.locator(sel).last().innerText().catch(() => '')).trim(); break }
-      }
-      if (!text) {
-        const body = await page.locator('body').innerText().catch(() => '')
-        const tail = sentPrompt.trim().split(/\r?\n/).filter(Boolean).pop() ?? ''
-        const at = tail ? body.lastIndexOf(tail) : -1
-        text = at >= 0 ? body.slice(at + tail.length).trim() : ''
-      }
+      // Muse's reply = every assistant bubble after the LAST user bubble, joined (our own prompt, with its done-phrase instruction, is a user bubble and never counts).
+      const text = await page.evaluate(sel => {
+        const items = [...document.querySelectorAll(sel)]
+        let last = -1
+        items.forEach((e, i) => { if (e.getAttribute('data-message-role') === 'user') last = i })
+        return items.slice(last + 1).filter(e => e.getAttribute('data-message-role') === 'assistant').map(e => (e.innerText ?? '').trim()).filter(Boolean).join('\n')
+      }, SEL.message).catch(() => '')
       // Dialogs with an allow-type button, with their FULL text and all button labels (judged by classifyDialog in protocol.mjs).
       const cards = (await readDialogs(page)).filter(d => d.labels.some(l => /^(allow|yes|approve|continue)$/i.test(l)))
-      return { text, cards }
+      return { text: text.trim(), cards }
     },
     // Right before clicking, the dialog is read again and judged again; if it changed, nothing is clicked (false) and the watcher looks again.
     async click (card) {
@@ -79,7 +93,7 @@ export async function realDriver () {
       if (ok) await sleep(1000)
       return ok
     },
-    threadUrl () { const u = page.url().split(/[?#]/)[0]; return THREAD_RX.test(u) && u.replace(/\/+$/, '') !== APP ? u : null },
+    threadUrl () { const u = page.url().split(/[?#]/)[0]; return THREAD_RX.test(u) ? u : null },
     async fail (error) { return saveFailure(page, 'muse-app', lastStep, error) },
     async close () {
       try { await context.close() } catch {} // ends Chrome, also after a blocked or timed-out run
