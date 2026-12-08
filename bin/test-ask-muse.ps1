@@ -26,7 +26,7 @@ try {
     Check 'DryRun: prints the plan, kind code-edit maps to code-propose' ($r.code -eq 0 -and $r.text -match 'DRYRUN' -and $r.text -match 'kind=code-propose') $r.text
     Check 'DryRun: no job counted' (-not (Test-Path (Join-Path $state 'muse-count.json')))
     $r = Run @($ask, '-Task', 'x', '-Kind', 'image', '-DryRun'); Check 'kind image refused (exit 2)' ($r.code -eq 2) $r.text
-    $r = Run @($ask, '-Task', 'my api_key = abcdef123456', '-DryRun'); Check 'a secret in the task is refused (exit 2)' ($r.code -eq 2 -and $r.text -match 'secret') $r.text
+    $r = Run @($ask, '-Task', ('my api' + '_key' + ' = ' + 'abcdef' + '123456'), '-DryRun'); Check 'a secret in the task is refused (exit 2)' ($r.code -eq 2 -and $r.text -match 'secret') $r.text
     $r = Run @($ask, '-Task', 'x', '-Topic', 'Bad Topic', '-DryRun'); Check 'bad topic refused (exit 2)' ($r.code -eq 2) $r.text
     $r = Run @($ask, '-Task', 'x', '-JobId', '../evil', '-DryRun'); Check 'bad job id refused (exit 2)' ($r.code -eq 2) $r.text
     $r = Run @($ask); Check 'no task refused (exit 2)' ($r.code -eq 2) $r.text

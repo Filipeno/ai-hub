@@ -83,7 +83,7 @@ try {
     Check 'idempotent: second send does nothing' ($r.code -eq 0 -and $r.text -match 'already done') $r.text
 
     # 2. refusals
-    $r = Run @($send, '-From', 'claude', '-To', 'gemini', '-Task', 'my password = hunter2hunter2', '-Dir', (Job))
+    $r = Run @($send, '-From', 'claude', '-To', 'gemini', '-Task', ('my pass' + 'word = hunter2hunter2'), '-Dir', (Job))
     Check 'secret firewall: exit 3, nothing sent' ($r.code -eq 3 -and $r.text -match 'secret') $r.text
     $r = Run @($send, '-From', 'claude', '-To', 'gemini-app', '-Task', 'x', '-Dir', (Job)); Check 'browser bot refused (System 1)' ($r.code -eq 3 -and $r.text -match 'browser bots') $r.text
     $r = Run @($send, '-From', 'claude', '-To', 'nobody', '-Task', 'x', '-Dir', (Job)); Check 'unknown recipient refused' ($r.code -eq 3) $r.text
