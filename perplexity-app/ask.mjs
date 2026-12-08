@@ -8,11 +8,15 @@
 // --drive   turns on the Google Drive plugin for this question (the "@Google Drive" connector): Perplexity can then search and read
 //           the files in your Drive (for example the folders you sync from your PC). Say which file you mean in the question.
 // --incognito  asks Perplexity for an anonymous session; off by default (it adds about 8 s and was not reliable in tests).
-// Exit codes: 0 answer saved | 2 bad arguments | 3 other failure | 4 not signed in | 5 Perplexity says limit reached | 7 Perplexity answered with an error
+// --topic <name> continues the thread of that topic (state/threads.json, helper perplexity) and stores the thread URL again afterwards. --thread-url wins over it.
+// --done-phrase asks Perplexity to end its answer with <<PERPLEXITY_DONE>> alone on the last line; that line counts as done at once and is removed from the answer.
+// Permission cards (a dialog with Allow/Yes/Approve/Continue): an exact routine template is clicked, anything else stops the job (exit 8). Every decision goes to state/bot-decisions.log.
+// Exit codes: 0 answer saved | 2 bad arguments | 3 other failure | 4 not signed in | 5 Perplexity says limit reached | 7 Perplexity answered with an error | 8 stopped on a permission card
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { HUB, connect, startChrome, stopChrome, useNormalUserAgent, APP } from './chrome.mjs'
-import { closePopups, gotoWithRetry, saveFailure } from '../robot-common/robot-util.mjs'
+import { closePopups, gotoWithRetry, handlePermissionCards, saveFailure } from '../robot-common/robot-util.mjs'
+import { doneInstruction, isDone, stripDone, threadDrop, threadGet, threadSet } from '../robot-common/protocol.mjs'
 import { robotStatus } from '../robot-common/robot-status.mjs'
 
 const arg = name => {
@@ -20,14 +24,16 @@ const arg = name => {
   return i > -1 ? process.argv[i + 1] : undefined
 }
 const all = name => process.argv.flatMap((a, i) => (a === `--${name}` && process.argv[i + 1] ? [process.argv[i + 1]] : []))
-const task = arg('task')
+const task = donePhrase && arg('task') ? `${arg('task')}\n\n${doneInstruction('perplexity-app')}` : arg('task')
 const out = arg('out')
 const modelArg = arg('model') ?? 'Best'
 const localFiles = all('file')
 const useDrive = process.argv.includes('--drive')
 const incognito = process.argv.includes('--incognito')
 const timeoutMs = Number(arg('timeout') ?? 120) * 1000
-const threadUrl = arg('thread-url') // continue this earlier thread (https://www.perplexity.ai/session/<id>; /search/<slug> also accepted)
+const topic = arg('topic')
+const donePhrase = process.argv.includes('--done-phrase')
+const threadUrl = arg('thread-url') ?? (topic ? threadGet(topic, 'perplexity') : undefined) // continue this earlier thread (https://www.perplexity.ai/session/<id>; /search/<slug> also accepted)
 const threadOut = arg('thread-out') // write the URL of the thread this job ended in, for the next follow-up
 const THREAD_RX = /^https:\/\/www\.perplexity\.ai\/(search|session)\/[\w.-]+$/
 if (!task || !out) {
@@ -226,6 +232,8 @@ try {
     while (Date.now() < deadline) {
       await sleep(1500)
       polls++
+      const perm = await handlePermissionCards(page, 'perplexity-app')
+      if (perm.blocked) { console.error(`BLOCKED: permission card (${perm.risk}): ${perm.reason}`); code = 8; throw new Error('permission card') }
       const text = (await page.locator('.prose').count()) > proseBefore ? (await page.locator('.prose').last().innerText().catch(() => '')).trim() : ''
       if (!text) {
         if (polls >= 8) {
@@ -238,6 +246,7 @@ try {
         }
         continue
       }
+      if (donePhrase && isDone(text, 'perplexity-app')) { last = text; break }
       const finished = (await page.getByRole('button', { name: /^copy$/i }).count()) > copyBefore || (!continued && (await page.getByText(/^Finished\b/).count()) > 0)
       stable = text === last && (finished || stable >= 4) ? stable + 1 : text === last ? stable + 0.5 : 0
       last = text
@@ -277,7 +286,7 @@ try {
     // an answer without a sources list is still an answer
   }
   mark('sources read')
-  const answer = last.split('\n').map(l => l.replace(/\s+$/, '')).join('\n').trim()
+  const answer = (donePhrase ? stripDone(last, 'perplexity-app') : last).split('\n').map(l => l.replace(/\s+$/, '')).join('\n').trim()
   const text = sources.length ? `${answer}\n\nSources:\n${sources.map(s => `- ${s.title} - ${s.url}`).join('\n')}` : answer
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, text + '\n')
@@ -286,6 +295,10 @@ try {
     const u = page.url().split(/[?#]/)[0]
     if (process.env.ROBOT_DEBUG) console.error(`DEBUG thread url shape: ${u.replace(/[\w-]{8,}/g, '<x>')}`)
     if (THREAD_RX.test(u)) writeFileSync(threadOut, u)
+  }
+  if (topic) {
+    const u = page.url().split(/[?#]/)[0]
+    if (THREAD_RX.test(u)) threadSet(topic, 'perplexity', u)
   }
   console.log(`OK out=${out}`)
   code = 0

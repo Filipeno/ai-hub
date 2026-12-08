@@ -5,11 +5,15 @@
 //         keeps working when Google renames the models or the app is not in English. --think sets the thinking level the same way.
 // --file  uploads a local file straight from this PC (repeatable; text/code/PDF, a few MB each).
 // --drive attaches a file from your Google Drive with Gemini's own picker (repeatable; first search match is used).
-// Exit codes: 0 answer saved | 2 bad arguments | 3 other failure | 4 not signed in | 5 Gemini app says limit reached | 6 Drive file not found | 7 Gemini answered with an error message
+// --topic <name> continues the chat of that topic (state/threads.json, helper gemini-app) and stores the chat URL again afterwards. --thread-url wins over it.
+// --done-phrase asks the app to end its answer with <<GEMINI_DONE>> alone on the last line; that line counts as done at once and is removed from the answer.
+// Permission cards (a dialog with Allow/Yes/Approve/Continue): an exact routine template is clicked, anything else stops the job (exit 8). Every decision goes to state/bot-decisions.log.
+// Exit codes: 0 answer saved | 2 bad arguments | 3 other failure | 4 not signed in | 5 Gemini app says limit reached | 6 Drive file not found | 7 Gemini answered with an error message | 8 stopped on a permission card
 import { mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { HUB, connect, startChrome, stopChrome, useNormalUserAgent, APP } from './chrome.mjs'
-import { closePopups, gotoWithRetry, saveFailure } from '../robot-common/robot-util.mjs'
+import { closePopups, gotoWithRetry, handlePermissionCards, saveFailure } from '../robot-common/robot-util.mjs'
+import { doneInstruction, isDone, stripDone, threadDrop, threadGet, threadSet } from '../robot-common/protocol.mjs'
 import { robotStatus } from '../robot-common/robot-status.mjs'
 
 const arg = name => {
@@ -21,10 +25,12 @@ const driveFiles = all('drive')
 const localFiles = all('file')
 let modelArg = arg('model') // lite | flash | pro
 let thinkArg = arg('think') // low | medium | high
-const threadUrl = arg('thread-url') // continue this earlier chat (https://gemini.google.com/app/<id>)
+const topic = arg('topic')
+const donePhrase = process.argv.includes('--done-phrase')
+const threadUrl = arg('thread-url') ?? (topic ? threadGet(topic, 'gemini-app') : undefined) // continue this earlier chat (https://gemini.google.com/app/<id>)
 const threadOut = arg('thread-out') // write the URL of the chat this job ended in, for the next follow-up
 const THREAD_RX = /^https:\/\/gemini\.google\.com\/app\/[0-9a-f]+$/
-const task = arg('task')
+const task = donePhrase && arg('task') ? `${arg('task')}\n\n${doneInstruction('gemini-app')}` : arg('task')
 const out = arg('out')
 const timeoutMs = Number(arg('timeout') ?? 300) * 1000
 if (!task || !out) {
@@ -77,6 +83,7 @@ try {
       }
     }
     console.error(`THREAD: ${continued ? 'continued' : 'stale'}`)
+    if (!continued && topic) threadDrop(topic, 'gemini-app')
     if (continued) {
       modelArg = undefined // the open chat keeps its model; do not touch the picker
       thinkArg = undefined
@@ -242,7 +249,10 @@ try {
       }
       // The answer text lives in .model-response-text. It is done when the answer's action buttons (copy, good/bad response, ...)
       // have appeared: at least three buttons inside the last response. (.processing-state-visible never clears.)
+      const perm = await handlePermissionCards(page, 'gemini-app')
+      if (perm.blocked) { console.error(`BLOCKED: permission card (${perm.risk}): ${perm.reason}`); code = 8; throw new Error('permission card') }
       const text = (await page.locator('model-response .model-response-text').last().innerText().catch(() => '')).trim()
+      if (donePhrase && text && isDone(text, 'gemini-app')) { last = text; break }
       const done = (await page.locator('model-response').last().locator('button').count()) >= 3
       stable = text && text === last && done ? stable + 1 : 0
       last = text
@@ -262,13 +272,17 @@ try {
     throw new Error('app error')
   }
   // Drop code-block label lines the page adds ("TXT", "+ 2") and trailing spaces.
-  const answer = last.split('\n').filter(l => !/^\s*(TXT|\+ \d+)\s*$/.test(l)).map(l => l.replace(/\s+$/, '')).join('\n').trim()
+  const answer = (donePhrase ? stripDone(last, 'gemini-app') : last).split('\n').filter(l => !/^\s*(TXT|\+ \d+)\s*$/.test(l)).map(l => l.replace(/\s+$/, '')).join('\n').trim()
   mkdirSync(dirname(out), { recursive: true })
   writeFileSync(out, answer + '\n')
   if (threadOut) {
     // The chat's own URL (it gets its id after the first prompt); only the plain /app/<id> shape is kept.
     const u = page.url().split(/[?#]/)[0]
     if (THREAD_RX.test(u)) writeFileSync(threadOut, u)
+  }
+  if (topic) {
+    const u = page.url().split(/[?#]/)[0]
+    if (THREAD_RX.test(u)) threadSet(topic, 'gemini-app', u)
   }
   console.log(`OK out=${out}`)
   code = 0
