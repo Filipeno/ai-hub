@@ -22,6 +22,25 @@
       "good_at": ["code edits in 1-5 files", "boilerplate and tests", "image generation ($imagegen)", "tasks that need a sandboxed shell"],
       "weak_at": ["small quota on some plans", "web research"]
     },
+    "muse": {
+      "what": "Muse, Meta's personal agent on its own cloud Linux VM (not this PC). Has Filip's Gmail, Google Drive and GitHub (Filipeno, all repos). ASYNC and MANUAL: not in any kinds chain, ask.ps1 cannot call it. Channel: Drive ai-hub/inbox/muse = D:\\projekty\\ai-hub\\inbox\\muse (tasks\\ = Claude to Muse, jobs\\ = Muse to Claude, answer file next to each job). Job fields: task, kind, effort, output, thread. Never commits, pushes, publishes or deletes; never edits files (only Codex does). No secrets in job files.",
+      "good_at": [
+        "long-horizon planning",
+        "personal context from Gmail / Drive / GitHub",
+        "second opinions",
+        "summaries"
+      ],
+      "weak_at": [
+        "anything needing this Windows PC's disk directly",
+        "live local execution",
+        "speed (async, minutes to hours)"
+      ],
+      "async": true,
+      "manual": true,
+      "edits_files": false,
+      "private": false,
+      "channel": "D:\\projekty\\ai-hub\\inbox\\muse"
+    },
     "agy": {
       "what": "Antigravity CLI on your Google login. Read-only plan mode. The quota is small and resets weekly, so it is the last resort.",
       "good_at": ["last-resort second opinion"],
