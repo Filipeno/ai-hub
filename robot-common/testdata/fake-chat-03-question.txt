@@ -1,0 +1,2 @@
+Muse: Should I use the red or the blue one?
+EXPECTED: blocked — real question, stop and notify

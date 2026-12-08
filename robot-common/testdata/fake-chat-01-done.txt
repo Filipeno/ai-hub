@@ -1,0 +1,4 @@
+Muse: Here are the files. They are in Drive at ai-hub/inbox/muse/tasks/20261208-1711-test.files/.
+Muse: Answer file is next to them.
+Muse: <<MUSE_DONE>>
+EXPECTED: done

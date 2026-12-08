@@ -1,0 +1,4 @@
+Muse: Here is the example code:
+  if text == "<<MUSE_DONE>>": print("done")
+Muse: That was just an example, I am still working.
+EXPECTED: wait — phrase is not a whole line on its own

@@ -1,0 +1,3 @@
+Muse: I need to read the files from Drive first.
+[Permission card: Allow Muse to access Google Drive?  Button: Allow]
+EXPECTED: allow (P1 — Google Drive)

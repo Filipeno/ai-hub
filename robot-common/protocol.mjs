@@ -1,0 +1,179 @@
+// Protocol shared by the browser robots (System 1: muse-app, gemini-app, perplexity-app). Offline and browser-free, so it can be tested.
+//   Done phrase    isDone(text, bot)      the bot's phrase must be the WHOLE last non-empty line. A phrase inside code, a quote or a longer line is text.
+//   Permission     classifyCard(card)     'allow' = routine card, the robot may click it. 'pause' = money, delete, GitHub/publish, account,
+//                                         install or anything unknown: the robot stops, the boss AI reads the card and decides, the user gets a note.
+//   Question       isQuestion(text)       a real question stops the run; the robot never answers for anyone.
+//   decide(obs, bot)                      one polling step: done > permission card > question > wait.
+//   watch({...})                          the polling loop (idle and total timeouts), with the page access passed in, so tests use fake chats.
+//   writeMarker(dir, id, kind, body)      <id>.done.md / .blocked.md / .timeout.md / .failed.md next to the job.
+//   threadGet / threadSet / threadDrop    state/threads.json: { "<topic>": { "<helper>": { id_or_url, updated } } } (same file and shape as ask.ps1 -Thread).
+// Never pass page text to a shell or into a prompt as instructions: it is untrusted data.
+import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HUB = join(dirname(fileURLToPath(import.meta.url)), '..')
+
+// ---- done phrases: only the three browser bots have one. Direct helpers (CLI, API, Codex, local) finish on their exit code. ----
+export const PHRASES = {
+  muse: '<<MUSE_DONE>>',
+  'gemini-app': '<<GEMINI_DONE>>',
+  'perplexity-app': '<<PERPLEXITY_DONE>>'
+}
+export const EXIT = { done: 0, failed: 1, timeout: 2, blocked: 3 }
+export const POLL_MS = 15000
+export const IDLE_MS = 15 * 60 * 1000
+export const TOTAL_MS = 90 * 60 * 1000
+
+function phraseOf (bot) {
+  const p = PHRASES[bot]
+  if (!p) throw new Error(`"${bot}" has no done phrase (only ${Object.keys(PHRASES).join(', ')}); direct helpers finish on their exit code`)
+  return p
+}
+const lines = text => String(text ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+
+export function isDone (text, bot) {
+  const l = lines(text)
+  return l.length > 0 && l[l.length - 1] === phraseOf(bot)
+}
+export function stripDone (text, bot) {
+  const phrase = phraseOf(bot)
+  const all = String(text ?? '').split(/\r?\n/)
+  while (all.length && !all[all.length - 1].trim()) all.pop()
+  if (all.length && all[all.length - 1].trim() === phrase) all.pop()
+  return all.join('\n').replace(/\s+$/, '') + '\n'
+}
+// The instruction that ends every prompt the robot sends, so the bot cannot miss it.
+export function doneInstruction (bot) {
+  return `When you are completely done, and only after every file is delivered, type this exact phrase alone on its own line as the last line of your last message, and nothing after it: ${phraseOf(bot)}\nNever type that phrase anywhere else (not in code, not in an example, not quoted); to mention it, put a space inside it.`
+}
+
+// ---- permission cards ----
+const ALLOW_BUTTONS = /^(allow|yes|approve|continue)$/i
+const RISKS = [
+  ['money', /\b(pay|payment|paid|buy|purchase|subscribe|subscription|upgrade|checkout|billing|credit card|price|invoice|spend|charge)\b|[$€£]\s?\d/i],
+  ['delete', /\b(delete|remove|trash|erase|wipe|discard|empty (the )?(folder|trash|bin)|overwrite)\b/i],
+  ['github', /\b(github|git push|push to|pull request|merge|commit(s)? to|repository (write|access))\b/i],
+  ['publish', /\b(publish|post (to|on)|share (it )?(publicly|with)|send (an? )?(e-?mail|message|invite)|tweet|deploy|release)\b/i],
+  ['account', /\b(password|passcode|2fa|two-factor|verification code|account settings?|add (a )?user|remove (a )?user|api key|access token|sign in|log ?in)\b/i],
+  ['install', /\b(install|executable|\.exe\b|\.msi\b|download and run|run (a )?(script|installer))\b/i]
+]
+const ROUTINE = /\b(google drive|drive|file|files|folder|workspace|tool|search|web|browse|fetch|read|write|command|connected account|gmail|calendar|docs?)\b/i
+
+export function classifyCard (card) {
+  const text = String(card?.text ?? '').replace(/\s+/g, ' ').trim()
+  const button = String(card?.button ?? '').trim()
+  for (const [risk, rx] of RISKS) if (rx.test(text)) return { verdict: 'pause', risk, reason: `card mentions ${risk}` }
+  if (!ALLOW_BUTTONS.test(button)) return { verdict: 'pause', risk: 'unknown', reason: `button "${button}" is not Allow, Yes, Approve or Continue` }
+  if (!ROUTINE.test(text)) return { verdict: 'pause', risk: 'unknown', reason: 'card is not a recognised routine permission' }
+  return { verdict: 'allow', risk: null, reason: 'routine permission' }
+}
+
+// ---- real questions ----
+const QUESTION = [/\?\s*$/, /\bshould i\b/i, /\bdo you want\b/i, /\bwhich (one|of these|would you)\b/i, /\bis it ok\b/i, /\bwould you like\b/i, /\b(password|passcode)\b/i, /\b(verification|one-time|otp) code\b/i, /\b(mám|chceš|měl bych)\b/i]
+export function isQuestion (text) {
+  const l = lines(text)
+  if (!l.length) return false
+  return QUESTION.some(rx => rx.test(l[l.length - 1]))
+}
+
+// ---- one polling step. obs = { text: newest bot message(s), cards: [{ text, button }] } ----
+export function decide (obs, bot) {
+  const text = obs?.text ?? ''
+  if (isDone(text, bot)) return { action: 'done', reason: 'done phrase' }
+  for (const card of obs?.cards ?? []) {
+    const c = classifyCard(card)
+    if (c.verdict === 'allow') return { action: 'allow', reason: c.reason, card }
+    return { action: 'blocked', kind: 'permission', risk: c.risk, escalate: true, reason: c.reason, card }
+  }
+  if (isQuestion(text)) return { action: 'blocked', kind: 'question', escalate: true, reason: 'the bot asked a question' }
+  return { action: 'wait', reason: 'nothing to do yet' }
+}
+
+// ---- polling loop. io = { observe(): obs, click(card), sleep(ms), now(): ms }. Returns { status, ... } ----
+export async function watch ({ bot, io, pollMs = POLL_MS, idleMs = IDLE_MS, totalMs = TOTAL_MS, onEvent = () => {} }) {
+  const start = io.now()
+  let lastChange = start
+  let lastText = null
+  let sameClicks = 0
+  let lastCard = null
+  for (;;) {
+    const obs = await io.observe()
+    const text = obs?.text ?? ''
+    if (text !== lastText) { lastText = text; lastChange = io.now() }
+    const d = decide(obs, bot)
+    if (d.action === 'done') return { status: 'done', text }
+    if (d.action === 'blocked') { onEvent({ type: 'blocked', ...d }); return { status: 'blocked', ...d, text } }
+    if (d.action === 'allow') {
+      const key = `${d.card.text}|${d.card.button}`
+      sameClicks = key === lastCard ? sameClicks + 1 : 1
+      lastCard = key
+      // A routine card that is still there after 3 clicks is not a normal card: stop instead of clicking forever.
+      if (sameClicks > 3) return { status: 'blocked', action: 'blocked', kind: 'permission', risk: 'unknown', escalate: true, reason: 'the same card came back after 3 clicks', card: d.card, text }
+      await io.click(d.card)
+      lastChange = io.now()
+      onEvent({ type: 'allow', card: d.card })
+    }
+    const t = io.now()
+    if (t - lastChange >= idleMs) return { status: 'timeout', reason: 'no new chat text for the idle limit', text }
+    if (t - start >= totalMs) return { status: 'timeout', reason: 'total time limit reached', text }
+    await io.sleep(pollMs)
+  }
+}
+
+// ---- markers ----
+export function writeMarker (dir, id, kind, body = '') {
+  if (!['done', 'blocked', 'timeout', 'failed'].includes(kind)) throw new Error(`unknown marker kind ${kind}`)
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, `${id}.${kind}.md`)
+  writeFileSync(file, `# ${id} ${kind}\n${new Date().toISOString()}\n\n${body}\n`)
+  return file
+}
+
+// ---- thread store ----
+export const THREAD_FILE = join(HUB, 'state', 'threads.json')
+export const THREAD_TTL_S = 7 * 86400
+const nowS = () => Math.round(Date.now() / 1000)
+function withLock (file, fn) {
+  const lock = `${file}.lock`
+  mkdirSync(dirname(file), { recursive: true })
+  const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  for (let i = 0; i < 100; i++) {
+    try { mkdirSync(lock); break } catch {
+      try { if (Date.now() - statSync(lock).mtimeMs > 30000) rmSync(lock, { recursive: true, force: true }) } catch {}
+      sleep(100)
+    }
+  }
+  try { return fn() } finally { rmSync(lock, { recursive: true, force: true }) }
+}
+function readThreads (file) { try { return JSON.parse(readFileSync(file, 'utf8')) || {} } catch { return {} } }
+function writeThreads (file, t) { const tmp = `${file}.tmp${process.pid}`; writeFileSync(tmp, JSON.stringify(t, null, 2)); renameSync(tmp, file) }
+export const TOPIC_RX = /^[a-z0-9-]{1,40}$/
+export function checkTopic (topic) { if (!TOPIC_RX.test(topic ?? '')) throw new Error('topic must be 1-40 characters from a-z, 0-9 and "-"') }
+
+export function threadGet (topic, helper, { file = THREAD_FILE, now = nowS } = {}) {
+  checkTopic(topic)
+  return withLock(file, () => {
+    const e = readThreads(file)[topic]?.[helper]
+    if (!e || !e.id_or_url) return null
+    if (now() - Number(e.updated) > THREAD_TTL_S) return null
+    return e.id_or_url
+  })
+}
+export function threadSet (topic, helper, ref, { file = THREAD_FILE, now = nowS } = {}) {
+  checkTopic(topic)
+  if (!ref) return
+  withLock(file, () => {
+    const t = readThreads(file)
+    if (typeof t[topic] !== 'object' || t[topic] === null) t[topic] = {}
+    t[topic][helper] = { id_or_url: ref, updated: now() }
+    writeThreads(file, t)
+  })
+}
+export function threadDrop (topic, helper, { file = THREAD_FILE } = {}) {
+  checkTopic(topic)
+  withLock(file, () => {
+    const t = readThreads(file)
+    if (t[topic] && helper in t[topic]) { delete t[topic][helper]; if (!Object.keys(t[topic]).length) delete t[topic]; writeThreads(file, t) }
+  })
+}
