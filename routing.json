@@ -59,7 +59,7 @@
       ]
     },
     "muse": {
-      "what": "Muse, Meta's personal agent on its own cloud Linux VM (not this PC). Has the user's Gmail, Google Drive and GitHub. ASYNC and MANUAL: not in any kinds chain, ask.ps1 cannot call it. Channel: a Drive-synced folder (see channel) (tasks\\ = Claude to Muse, jobs\\ = Muse to Claude, answer file next to each job). Job fields: task, kind, effort, output, thread. Never changes anything on GitHub (reads only). Code comes back as files in tasks/<id>.files/<repo path> on Drive; Claude applies, reviews, tests and commits. Never publishes or deletes. No secrets in job files.",
+      "what": "Muse, Meta's personal agent on its own cloud Linux VM (not this PC). Has the user's Gmail, Google Drive and GitHub. ASYNC and MANUAL: never in a kinds chain. Call it explicitly: ask-muse.ps1, or ask.ps1 -Helper muse (a redirect). Default route is the browser robot (muse-app: types into the Muse chat, clicks only routine permission cards, waits for the done phrase, same -Topic = same chat); -Drive uses the Drive channel instead. Channel: a Drive-synced folder (see channel) (tasks\\ = Claude to Muse, jobs\\ = Muse to Claude, answer file next to each job). Job fields: task, kind, effort, output, thread. Never changes anything on GitHub (reads only). Code comes back as files in tasks/<id>.files/<repo path> on Drive; Claude applies, reviews, tests and commits. Never publishes or deletes. No secrets in job files.",
       "good_at": [
         "long-horizon planning",
         "personal context from Gmail / Drive / GitHub",
@@ -75,7 +75,18 @@
       "manual": true,
       "edits_files": "files in its Drive channel only, never on GitHub",
       "private": false,
-      "channel": "<Drive-synced folder>\\inbox\\muse"
+      "channel": "<Drive-synced folder>\\inbox\\muse",
+      "route": "browser robot (muse-app) by default; ask-muse.ps1 -Drive for the Drive-channel route",
+      "kinds": [
+        "second-opinion",
+        "review",
+        "big-read",
+        "summarize",
+        "general",
+        "web-research",
+        "code-propose"
+      ],
+      "daily_cap": 10
     },
     "agy": {
       "what": "Antigravity CLI on your Google login. Read-only plan mode. The quota is small and resets weekly, so it is the last resort.",
@@ -423,7 +434,10 @@
       "agy_limit": 24,
       "key_rejected": 24
     },
-    "local_probe_seconds": 2
+    "local_probe_seconds": 2,
+    "muse_daily_cap": 10,
+    "muse_wait_minutes": 90,
+    "muse_poll_seconds": 30
   },
   "triggers": {
     "web": "latest|newest|current|today|recent|news|research|what.?s new|this (week|month|year)|nowadays|price|prices|release|version|changelog|search the web|look up|online|documentation|docs for|who is|when did|202[6-9]",

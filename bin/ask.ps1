@@ -16,7 +16,7 @@
 # Questions: every brief tells the helper to reply "QUESTION: ..." instead of guessing; saved in <hub>\state\questions, exit 10.
 # Exit codes: 0 done | 2 bad arguments | 3 no helper could do it | 10 the helper asked a question (answer with -AnswerId)
 param(
-    [ValidateSet('auto', 'gemini', 'gemini-app', 'perplexity', 'codex', 'agy', 'groq', 'local', 'oracle')][string]$Helper = 'auto',
+    [ValidateSet('auto', 'gemini', 'gemini-app', 'perplexity', 'codex', 'agy', 'groq', 'local', 'oracle', 'muse')][string]$Helper = 'auto',
     [ValidateSet('read', 'edit')][string]$Mode = 'read',
     [string]$Kind = 'general',
     [ValidateSet('', 'low', 'medium', 'high')][string]$Effort = '',
@@ -39,6 +39,22 @@ param(
 . "$PSScriptRoot\lib\hub.ps1"
 $hub = $script:Hub
 $cfg = Get-HubConfig
+
+# Muse is a browser bot and async (minutes): ask.ps1 only hands the job over to ask-muse.ps1; Muse is never part of a fallback chain.
+if ($Helper -eq 'muse') {
+    if ($Private) { Write-Output 'ERROR: -Private: Muse is a cloud agent, not a private helper.'; exit 2 }
+    if ($Mode -eq 'edit') { Write-Output 'ERROR: Muse never edits files on this PC (use -Kind code-propose, or Codex for edits).'; exit 2 }
+    if ($DriveFile) { Write-Output 'ERROR: -DriveFile is not supported with -Helper muse (Muse reads Drive itself: name the file in the task).'; exit 2 }
+    if ($AnswerId) { Write-Output 'ERROR: -AnswerId is not supported with -Helper muse.'; exit 2 }
+    if ($TaskFile) { if ($Task) { Write-Output 'ERROR: use either -Task or -TaskFile, not both.'; exit 2 }; $museTask = Get-Content $TaskFile -Raw -Encoding utf8 } else { $museTask = $Task }
+    if ($InputFile) { if (-not (Test-Path $InputFile -PathType Leaf)) { Write-Output "ERROR: input file not found: $InputFile"; exit 2 }; $museTask = "$museTask`n`n--- MATERIAL ---`n" + (Get-Content $InputFile -Raw -Encoding utf8) }
+    $fw = @{ Task = $museTask; Kind = $Kind }
+    if ($Effort) { $fw.Effort = $Effort }
+    if ($Out) { $fw.Out = $Out }
+    if ($Thread) { $fw.Topic = $Thread }
+    & (Join-Path $PSScriptRoot 'ask-muse.ps1') @fw
+    exit $LASTEXITCODE
+}
 $stateDir = if ($env:AIHUB_STATE) { $env:AIHUB_STATE } else { Join-Path $hub 'state' }   # AIHUB_STATE / AIHUB_ROUTING: test overrides
 $questionDir = Join-Path $stateDir 'questions'
 $cooldownFile = Join-Path $stateDir 'cooldown.json'
