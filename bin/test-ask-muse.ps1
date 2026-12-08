@@ -11,9 +11,9 @@ function Check([string]$name, [bool]$ok, [string]$detail = '') { if ($ok) { $scr
 $envBase = @{ AIHUB_STATE = $state; AIHUB_INBOX = $inbox; AIHUB_MUSE_POLL_SECONDS = '1' }
 function Run([string[]]$a, [hashtable]$extra = @{}) {
     $all = $envBase + $extra
-    foreach ($k in $all.Keys) { Set-Item "env:$k" $all[$k] }
+    $saved = @{}; foreach ($k in $all.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $all[$k]) }
     try { $o = & pwsh -NoProfile -File @a 2>&1 | Out-String; return @{ code = $LASTEXITCODE; text = $o } }
-    finally { foreach ($k in $all.Keys) { Remove-Item "env:$k" -ErrorAction SilentlyContinue } }
+    finally { foreach ($k in $all.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) } }
 }
 $n = 0
 function Script([hashtable]$s) { $script:n++; $f = Join-Path $tmp "chat$n.json"; $log = Join-Path $tmp "events$n.jsonl"; $s.log = $log; $s | ConvertTo-Json -Depth 8 | Set-Content $f; return @{ file = $f; log = $log } }

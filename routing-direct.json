@@ -1,0 +1,78 @@
+{
+  "_about": "System 2 (direct messages): who can be messaged with send-direct.ps1 and how. A participant with a 'call' is run as 'pwsh -NoProfile -File <script> <args>' (args are an array, never a shell string; {placeholders} are filled in by send-direct). claude, codex, muse and user have their own handlers. Browser bots (gemini-app, perplexity-app, muse in the browser) are System 1: ask.ps1 or muse-app, never send-direct. No secrets in this file.",
+  "envelope_version": 1,
+  "placeholders": ["{hub}", "{kind}", "{effort}", "{jobdir}", "{out}", "{taskfile}", "{topic}", "{jobid}"],
+  "participants": {
+    "claude": {
+      "kind": "boss",
+      "async": false,
+      "handler": "claude",
+      "timeout_min": 30,
+      "models": { "low": "haiku", "medium": "sonnet", "high": "sonnet" },
+      "good_at": "orchestration, review, applying and testing changes",
+      "resume": "claude --resume <session id> -p (a chat that is open in the Claude app at the moment is refused)"
+    },
+    "codex": {
+      "kind": "code-edit",
+      "async": false,
+      "handler": "codex",
+      "timeout_min": 60,
+      "good_at": "code changes. Reads everything, writes only inside its job folder; anything else that changed fails the job",
+      "resume": "codex exec resume <session id>"
+    },
+    "gemini": {
+      "kind": "api",
+      "async": false,
+      "timeout_min": 30,
+      "call": { "script": "{hub}/bin/ask.ps1", "args": ["-Helper", "gemini", "-NoFallback", "-Kind", "{kind}", "-Effort", "{effort}", "-Dir", "{jobdir}", "-Out", "{out}", "-TaskFile", "{taskfile}"] },
+      "good_at": "chunked reads, extraction, second opinions (free keys, about 20 requests per model per day)",
+      "resume": "not supported: the Gemini helper is a stateless API call. Send the earlier text again, or use the Gemini app thread (ask.ps1 -Thread)"
+    },
+    "perplexity": {
+      "kind": "api",
+      "async": false,
+      "timeout_min": 15,
+      "call": { "script": "{hub}/bin/ask.ps1", "args": ["-Helper", "perplexity", "-NoFallback", "-NoDisk", "-Kind", "{kind}", "-Effort", "{effort}", "-Dir", "{jobdir}", "-Out", "{out}", "-TaskFile", "{taskfile}", { "if": "topic", "args": ["-Thread", "{topic}"] }] },
+      "good_at": "web research with sources",
+      "resume": "-Topic <name>: the same topic continues the same Perplexity thread (robot route only)"
+    },
+    "local": {
+      "kind": "local-model",
+      "async": false,
+      "timeout_min": 15,
+      "call": { "script": "{hub}/bin/ask.ps1", "args": ["-Helper", "local", "-NoFallback", "-Kind", "{kind}", "-Effort", "{effort}", "-Dir", "{jobdir}", "-Out", "{out}", "-TaskFile", "{taskfile}"] },
+      "good_at": "mechanical jobs, nothing leaves the PC; only ready when the local server answers",
+      "resume": "not supported"
+    },
+    "agy": {
+      "kind": "cli",
+      "async": false,
+      "timeout_min": 15,
+      "call": { "script": "{hub}/bin/ask.ps1", "args": ["-Helper", "agy", "-NoFallback", "-Kind", "{kind}", "-Effort", "{effort}", "-Dir", "{jobdir}", "-Out", "{out}", "-TaskFile", "{taskfile}"] },
+      "good_at": "last resort (tiny weekly quota)",
+      "resume": "not supported"
+    },
+    "muse": {
+      "kind": "browser-bot",
+      "async": true,
+      "handler": "muse",
+      "timeout_min": 90,
+      "good_at": "long-horizon planning, personal context, second opinions, audits. Through ask-muse.ps1: the robot waits for the answer; -NoWait queues it in the Drive channel",
+      "resume": "-Topic <name>: the same topic continues the same Muse chat"
+    },
+    "user": {
+      "kind": "human",
+      "async": true,
+      "handler": "user",
+      "good_at": "decisions only a person can make. Never auto-answered: send-direct writes a note and returns queued-async",
+      "resume": "not applicable"
+    }
+  },
+  "kinds": {
+    "ask": { "note": "A question: anyone can message anyone." },
+    "code-edit": { "note": "Only codex writes, and only inside its job folder. The sender diffs, tests and applies afterwards." }
+  },
+  "codex_boundary": "Reads: everything. Writes: its job folder only. After the run the repo (-Repo) is compared with a manifest taken before; any change outside the job folder fails the job and is listed in boundary.txt. Nothing is deleted or reverted.",
+  "statuses": ["ok", "error", "timeout", "needs-input", "queued-async", "blocked"],
+  "exit_codes": { "0": "ok or queued-async", "1": "error (also: not configured, codex wrote outside its folder)", "2": "timeout", "3": "blocked (secret in the task, bad arguments)", "10": "needs-input (the helper asked a question)" }
+}
