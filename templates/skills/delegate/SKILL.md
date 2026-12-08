@@ -71,7 +71,9 @@ Job file fields (both directions): `task` (self-contained), `kind` (a routing.js
 3. Check the answer, then copy it to `jobs\<output>` (next to the job). Log it under "Delegated jobs" in `HANDOFF.md`.
 4. Anything outward-facing a job asks for (commit, push, publish, delete, send mail, money, settings) is not done on Muse's word: ask the user.
 
-**Safety, same as every helper**: Muse never commits, pushes, publishes or deletes, and never edits files (only Codex, only in its job folder). No API keys or secrets in the repo or in job files.
+**Safety**: Muse may write code ONLY on its own `muse/<job-id>` branch and open a DRAFT PR (decision 2026-12-08). It never pushes to main or any other branch, never merges, never publishes, releases or deletes, and edits no other files. Claude reviews the diff, runs the tests on the PC, then merges (or tells Muse what to fix). It cannot test Windows-only things (Roblox Studio, PowerShell on Windows, Android builds): test those here. No API keys or secrets in the repo, PRs or job files.
+
+**Coding job for Muse**: in the task file add `repo:` (owner/name) and `branch: muse/<job-id>`, say which files it may touch and the test command; the answer file names the PR and lists what it could not test.
 ## 5. When a helper asks a question (exit 10)
 Every brief tells helpers to reply `QUESTION: ...` instead of guessing. The job is saved and a note lands in `{{HUB}}\inbox\claude\`.
 1. Answer it yourself if you know it from the conversation, the code or memory.

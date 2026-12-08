@@ -37,7 +37,7 @@
       ],
       "async": true,
       "manual": true,
-      "edits_files": false,
+      "edits_files": "muse/* branches + draft PR only",
       "private": false,
       "channel": "<Drive-synced folder>\\inbox\\muse"
     },
