@@ -47,6 +47,10 @@ foreach ($item in $found) {
     $note = "# $title`nFrom: muse-watch   To: claude   Date: $(Get-Date -Format 'yyyy-MM-dd HH:mm')`n## Task`n$task`n"
     $out = Join-Path $inbox "$stamp-from-muse-$($item.Kind)-$safe.md"
     if ($DryRun) { Write-Output "would write $out" } else { Set-Content -Path $out -Value $note -Encoding utf8 }
+    # A pending Muse job is answered: mark it ok in the shared job list (state\ask.log, read by hub_jobs).
+    if ($item.Kind -eq 'answer' -and $safe -ne 'bad-name' -and -not $DryRun) {
+        Add-Content (Join-Path $Hub 'state\ask.log') ("{0:yyyy-MM-dd HH:mm} muse ok (read, answer, muse) -> {1}" -f (Get-Date), $item.File.FullName) -ErrorAction SilentlyContinue
+    }
     $seen[$key] = (Get-Date).ToString('s'); $new++
 }
 if (-not $DryRun) { $seen | ConvertTo-Json | Set-Content $seenFile -Encoding utf8 }
