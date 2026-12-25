@@ -151,9 +151,9 @@ Muse job $JobId stopped ($kindWord$(if ($risk) { ", risk: $risk" })). Read the m
 Decide: answer the question, or judge the permission card. Routine decisions are yours; money, deleting, GitHub and publishing are also shown to the user on the phone, and money waits for the user's fingerprint.
 Every robot click and stop is in state\bot-decisions.log.
 "@
-        if ($risk -in 'money', 'delete', 'github', 'publish') {
+        if (-not $env:AIHUB_STATE -and $risk -in 'money', 'delete', 'github', 'publish') {      # AIHUB_STATE = a test run: nothing to the phone
             $todo = Join-Path $PSScriptRoot 'todo.ps1'
-            if (Test-Path $todo) { try { & $todo add -Title "Muse paused on a $risk permission card" -Steps "1. Claude read the card (job $JobId) and decides. 2. Money always waits for your fingerprint." | Out-Null } catch {} }
+            if ((Test-Path $todo) -and -not (@(& $todo list) -match "Muse paused on a $risk permission card")) { try { & $todo add -Title "Muse paused on a $risk permission card" -Steps "1. Claude read the card (job $JobId) and decides. 2. Money always waits for your fingerprint." | Out-Null } catch {} }
         }
         Write-Log "job $JobId blocked $kindWord $risk"
         Stop-Job2 10 "BLOCKED job=$JobId kind=$kindWord$(if ($risk) { " risk=$risk" }) marker=$marker note=$note"
