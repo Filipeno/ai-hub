@@ -242,6 +242,8 @@ try {
     let noAnswerPolls = 0
     while (Date.now() < deadline) {
       await sleep(1500)
+      const perm = await handlePermissionCards(page, 'gemini-app')
+      if (perm.blocked) { console.error(`BLOCKED: permission card (${perm.risk}): ${perm.reason}`); code = 8; throw new Error('permission card') }
       const count = await page.locator('model-response').count()
       if (count <= before) {
         // No answer yet. Only after about 10 s of nothing do we look for a limit message (the page also shows your own prompt).
@@ -256,8 +258,6 @@ try {
       }
       // The answer text lives in .model-response-text. It is done when the answer's action buttons (copy, good/bad response, ...)
       // have appeared: at least three buttons inside the last response. (.processing-state-visible never clears.)
-      const perm = await handlePermissionCards(page, 'gemini-app')
-      if (perm.blocked) { console.error(`BLOCKED: permission card (${perm.risk}): ${perm.reason}`); code = 8; throw new Error('permission card') }
       const text = (await page.locator('model-response .model-response-text').last().innerText().catch(() => '')).trim()
       if (donePhrase && text && isDone(text, 'gemini-app')) { last = text; break }
       const done = (await page.locator('model-response').last().locator('button').count()) >= 3

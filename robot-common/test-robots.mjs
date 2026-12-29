@@ -48,7 +48,7 @@ const cards = {
   promo: '<div role="dialog">Try the new canvas. <button>Continue</button></div>',
   tip: '<div role="dialog">New: canvas. <button>Not now</button></div>'
 }
-const geminiPage = ({ levels = 'last', card = '' } = {}) => {
+const geminiPage = ({ levels = 'last', card = '', silent = false } = {}) => {
   const radio = (t, cls = '') => `<div role="menuitemradio" class="${cls}" onclick="pick(this)">${t}</div>`
   const trigger = '<div role="menuitem" onclick="document.querySelectorAll(\'.lv\').forEach(e=>e.style.display=\'block\')">Thinking level</div>'
   const models = ['Lite', 'Flash', 'Pro'].map(t => radio(t)).join('')
@@ -66,12 +66,13 @@ document.querySelector('[role=textbox]').addEventListener('keydown', e => {
   e.preventDefault()
   const asked = e.target.innerText.includes('<<GEMINI_DONE>>')
   document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(card)})
+  if (${silent}) return
   chat.insertAdjacentHTML('beforeend', '<model-response><div class="model-response-text"></div><button>a</button><button>b</button><button>c</button></model-response>')
   chat.querySelector('.model-response-text').innerText = 'picked: ' + hit.join(',') + (asked ? '\\n<<GEMINI_DONE>>' : '')
 })
 </script>`
 }
-const perplexityPage = ({ card = '' } = {}) => `<!doctype html>
+const perplexityPage = ({ card = '', silent = false } = {}) => `<!doctype html>
 <div role="textbox" contenteditable="true" style="min-height:30px;border:1px solid"></div>
 <div style="display:flex;gap:150px"><button aria-pressed="true">Search</button>
 <button aria-haspopup="menu" onclick="document.getElementById('menu').style.display='block'">model</button></div>
@@ -84,6 +85,7 @@ document.querySelector('[role=textbox]').addEventListener('keydown', e => {
   e.preventDefault()
   const asked = e.target.innerText.includes('<<PERPLEXITY_DONE>>')
   document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(card)})
+  if (${silent}) return
   chat.insertAdjacentHTML('beforeend', '<div class="prose"></div><button>Copy</button>')
   chat.querySelector('.prose').innerText = 'picked: ' + hit.join(',') + (asked ? '\\n<<PERPLEXITY_DONE>>' : '')
 })
@@ -133,12 +135,14 @@ try {
     gemini('menu with models only: no model is clicked as a level', { levels: 'absent' }, ['--think', 'high'], 0, 'picked:'),
     gemini('done phrase is asked for and removed', {}, ['--done-phrase'], 0, 'picked:'),
     gemini('unknown permission card: exit 8', { card: cards.unknown }, [], 8),
+    gemini('a card that blocks the answer: exit 8', { card: cards.unknown, silent: true }, [], 8),
     gemini('a promo with "Continue" also stops the job (exit 8)', { card: cards.promo }, [], 8),
     gemini('a tip with "Not now" does not', { card: cards.tip }, [], 0, 'picked:'),
     perplexity('model menu', {}, ['--model', 'Sonar'], 0, 'picked: Sonar'),
     perplexity('default model is Best', {}, [], 0, 'picked: Best'),
     perplexity('done phrase is asked for and removed', {}, ['--done-phrase'], 0, 'picked: Best'),
-    perplexity('unknown permission card: exit 8', { card: cards.unknown }, [], 8)
+    perplexity('unknown permission card: exit 8', { card: cards.unknown }, [], 8),
+    perplexity('a card that blocks the answer: exit 8', { card: cards.unknown, silent: true }, [], 8)
   ]
   let next = 0
   await Promise.all([1, 2, 3, 4].map(async () => { while (next < cases.length) await cases[next++]() }))
