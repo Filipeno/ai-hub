@@ -142,6 +142,13 @@ try {
   }
   if (thinkArg in LEVEL_INDEX) {
     await openPicker()
+    // What is visible now are the models; a level is a radio that shows up only after the sub-menu opens.
+    const visibleRadios = async () => {
+      const list = []
+      for (let i = 0; i < (await radios.count()); i++) if (await radios.nth(i).isVisible().catch(() => false)) list.push(i)
+      return list
+    }
+    const modelRadios = await visibleRadios()
     // "Thinking level" opens a sub-menu with the three level radios. Its place in the menu moves (first before 2026-11, last since),
     // so take the visible menu item that is not a model radio. Flash-Lite has no levels: then no such item is visible.
     const triggers = page.locator('[role="menuitem"]')
@@ -152,10 +159,10 @@ try {
         break
       }
     }
-    const n = await radios.count()
-    const level = n >= 3 ? radios.nth(n - 3 + LEVEL_INDEX[thinkArg]) : null // the last three radios are the levels
-    // Some models (Flash-Lite) have no thinking levels: the level items are then hidden, so skip instead of failing.
-    if (level && await level.isVisible().catch(() => false)) await level.click()
+    const levels = (await visibleRadios()).filter(i => !modelRadios.includes(i))
+    // Some models (Flash-Lite) have no thinking levels: then skip instead of clicking a model by mistake.
+    if (levels.length >= 3) await radios.nth(levels[levels.length - 3 + LEVEL_INDEX[thinkArg]]).click()
+    else console.error('NOTE: this model shows no thinking levels; --think is ignored')
     await sleep(700)
     await page.keyboard.press('Escape')
     await sleep(400)

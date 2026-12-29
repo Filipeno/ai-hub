@@ -1,0 +1,7 @@
+{
+  "name": "ai-hub",
+  "version": 1,
+  "checks": [
+    { "name": "robot-tests", "argv": ["node", "robot-common/test-robots.mjs"] }
+  ]
+}

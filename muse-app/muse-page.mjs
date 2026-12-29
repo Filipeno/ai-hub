@@ -7,7 +7,8 @@
 // https://muse.ai/thread/new (the "New side chat" page; the URL becomes /thread/<id> after the first message) and checks it is empty.
 import { readFileSync } from 'node:fs'
 import { HUB, openContext, useNormalUserAgent, APP } from './chrome.mjs'
-import { clickAllowIfUnchanged, closePopups, gotoWithRetry, readDialogs, saveFailure } from '../robot-common/robot-util.mjs'
+import { clickAllowIfUnchanged, closePopups, DIALOG_SEL, gotoWithRetry, readDialogs, saveFailure } from '../robot-common/robot-util.mjs'
+import { classifyDialog, dialogFingerprint } from '../robot-common/protocol.mjs'
 
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 export const NEW_CHAT_URL = `${APP}/thread/new`
@@ -27,6 +28,57 @@ export const THREAD_RX = /^https:\/\/muse\.ai\/thread\/(?!new$)[A-Za-z0-9_-]+$/
 
 export class NotSignedIn extends Error {}
 export class PageProblem extends Error {}
+
+// Allow-type button of a card ("Allow", "Allow once", "Yes", ...). The judge (approve-cards.json) still demands exactly one plain "Allow" + one deny button.
+export const ALLOWISH = /^(allow( once| always)?|always allow|yes|approve|continue)$/i
+const BTN = 'button, [role="button"], input[type="button"], input[type="submit"]'
+const raceTo = (p, ms, fallback) => Promise.race([p, sleep(ms).then(() => fallback)])
+const PANEL_BASE = 1000 // index of a side-panel card = PANEL_BASE + n (dialog cards use their dialog index)
+
+// Real muse.ai shows permission cards NOT in the chat but in the right-hand side panel (shield tab of the Muse profile panel, section "Needs review").
+// A bar above the message box says "A task needs review" with a "Review" link that opens it. Each card: GitHub icon, title, body, fields (Action, Account, ...), buttons Allow + Deny.
+// This reader finds every visible plain "Allow" button, climbs to the biggest ancestor that still holds exactly one Allow and one Deny
+// (and not the "Needs review" / "Approvals history" headings), and reports { text, labels, index, panel: true }. It tags the card with data-robot-card for the click.
+export function readReviewCards (page) {
+  return raceTo(page.evaluate(({ btnSel, base }) => {
+    const vis = el => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 }
+    const norm = s => (s || '').replace(/\s+/g, ' ').trim()
+    const txt = b => norm(b.innerText || b.value || '')
+    document.querySelectorAll('[data-robot-card]').forEach(e => e.removeAttribute('data-robot-card'))
+    const out = []
+    const seen = new Set()
+    for (const a of [...document.querySelectorAll(btnSel)].filter(b => vis(b) && /^allow$/i.test(txt(b)))) {
+      let el = a
+      while (el.parentElement && el.parentElement !== document.body) {
+        const p = el.parentElement
+        const bs = [...p.querySelectorAll(btnSel)].filter(vis).map(txt)
+        if (bs.filter(t => /^allow$/i.test(t)).length > 1 || bs.filter(t => /^deny$/i.test(t)).length > 1) break
+        if (/needs review|approvals history/i.test(norm(p.innerText))) break
+        el = p
+      }
+      if (seen.has(el)) continue
+      seen.add(el)
+      const labels = [...el.querySelectorAll(btnSel)].filter(vis).map(txt).filter(Boolean) // icon-only buttons (chevrons) have no text and are not counted
+      const n = out.length
+      el.setAttribute('data-robot-card', String(n))
+      out.push({ text: norm(el.innerText), labels, index: base + n, panel: true })
+    }
+    return out
+  }, { btnSel: BTN, base: PANEL_BASE }), 4000, []).catch(() => [])
+}
+
+// When the "A task needs review" bar is there, open the Review panel (the bar's "Review" link, then the shield tab if "Needs review" is still not visible).
+async function openReviewPanel (page) {
+  if (!(await page.getByText(/a task needs review/i).first().isVisible().catch(() => false))) return
+  const open = () => page.getByText(/^\s*needs review\s*$/i).first().isVisible().catch(() => false)
+  if (await open()) return
+  const link = page.locator('button, a, [role="button"]').filter({ hasText: /^\s*Review\s*$/ })
+  if ((await link.count().catch(() => 0)) === 1) await link.first().click({ timeout: 3000 }).catch(() => {})
+  await sleep(1000)
+  if (await open()) return
+  await page.locator('[role="tab"]').nth(1).click({ timeout: 3000 }).catch(() => {}) // tab 2 = shield
+  await sleep(1000)
+}
 
 export async function realDriver () {
   const context = await openContext({ visible: false }) // pipe, no TCP port; closing the context ends Chrome
@@ -84,12 +136,22 @@ export async function realDriver () {
         return items.slice(last + 1).filter(e => e.getAttribute('data-message-role') === 'assistant').map(e => (e.innerText ?? '').trim()).filter(Boolean).join('\n')
       }, SEL.message).catch(() => '')
       // Dialogs with an allow-type button, with their FULL text and all button labels (judged by classifyDialog in protocol.mjs).
-      const cards = (await readDialogs(page)).filter(d => d.labels.some(l => /^(allow|yes|approve|continue)$/i.test(l)))
+      await openReviewPanel(page).catch(() => {})
+      const cards = [...(await readDialogs(page)), ...(await readReviewCards(page))].filter(d => d.labels.some(l => ALLOWISH.test(l)))
       return { text: text.trim(), cards }
     },
     // Right before clicking, the dialog is read again and judged again; if it changed, nothing is clicked (false) and the watcher looks again.
-    async click (card) {
-      const ok = await clickAllowIfUnchanged(page, card, 'muse')
+    // judge = the approve-cards.json judge, given only for a card it approved. Without it the strict protocol.mjs templates apply.
+    async click (card, judge) {
+      let ok
+      if (card.panel || judge) {
+        const now = (card.panel ? await readReviewCards(page) : await readDialogs(page)).find(d => d.index === card.index)
+        const okNow = now && dialogFingerprint(now) === dialogFingerprint(card) && (judge ? judge(now) : classifyDialog(now, 'muse').verdict === 'allow')
+        const root = okNow && (card.panel ? page.locator(`[data-robot-card="${card.index - PANEL_BASE}"]`) : page.locator(DIALOG_SEL).nth(card.index))
+        const btn = root && root.locator(BTN).filter({ hasText: /^\s*Allow\s*$/ })
+        ok = Boolean(btn) && (await btn.count().catch(() => 0)) === 1 // not exactly one Allow button: do not guess
+        if (ok) await btn.first().click().catch(() => {})
+      } else ok = await clickAllowIfUnchanged(page, card, 'muse')
       if (ok) await sleep(1000)
       return ok
     },
@@ -117,6 +179,8 @@ export function fakeDriver (scriptFile) {
     async send (prompt) { events.push({ type: 'send', prompt }) },
     async observe () {
       const st = script.steps[Math.min(i++, script.steps.length - 1)]
+      // Test hook: a step may drop a file (the Drive answer) when it is served: { writeFile: { path, content } }.
+      if (st.writeFile) { const fs = await import('node:fs'); fs.mkdirSync((await import('node:path')).dirname(st.writeFile.path), { recursive: true }); fs.writeFileSync(st.writeFile.path, st.writeFile.content) }
       // The echoed prompt is in the page like in a real chat; a driver must never treat it as Muse's text.
       return { text: st.text ?? '', cards: st.cards ?? [] }
     },

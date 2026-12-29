@@ -24,6 +24,8 @@ const arg = name => {
   return i > -1 ? process.argv[i + 1] : undefined
 }
 const all = name => process.argv.flatMap((a, i) => (a === `--${name}` && process.argv[i + 1] ? [process.argv[i + 1]] : []))
+const topic = arg('topic')
+const donePhrase = process.argv.includes('--done-phrase')
 const task = donePhrase && arg('task') ? `${arg('task')}\n\n${doneInstruction('perplexity-app')}` : arg('task')
 const out = arg('out')
 const modelArg = arg('model') ?? 'Best'
@@ -31,8 +33,6 @@ const localFiles = all('file')
 const useDrive = process.argv.includes('--drive')
 const incognito = process.argv.includes('--incognito')
 const timeoutMs = Number(arg('timeout') ?? 120) * 1000
-const topic = arg('topic')
-const donePhrase = process.argv.includes('--done-phrase')
 const threadUrl = arg('thread-url') ?? (topic ? threadGet(topic, 'perplexity') : undefined) // continue this earlier thread (https://www.perplexity.ai/session/<id>; /search/<slug> also accepted)
 const threadOut = arg('thread-out') // write the URL of the thread this job ended in, for the next follow-up
 const THREAD_RX = /^https:\/\/www\.perplexity\.ai\/(search|session)\/[\w.-]+$/

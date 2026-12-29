@@ -90,6 +90,96 @@ try {
   check('no task: exit 5', r.code === 5, r.text)
   r = run({ steps: [{ text: '' }] }, ['--task', 'x', '--topic', 'Bad Topic'])
   check('bad topic: exit 5', r.code === 5, r.text)
+
+  // 8. accepted-async: "Started ... report back" (contains the word "password") is not a question
+  const ACK = 'Started the parser fixes job: the date parser, the password form and the header check, each with a test. I\'ll report back here when it\'s done.'
+  r = run({ steps: [{ text: ACK }] }, ['--task', 'x', '--idle-min', '1', '--total-min', '5'])
+  check('ack, no Drive file known: exit 6 pending, .pending marker, not blocked', r.code === 6 && existsSync(join(r.dir, `${r.id}.pending.md`)) && !marker(r, 'blocked') && !marker(r, 'timeout'), r.text)
+  const ans = join(tmp, 'drive', 'tasks', 'job-drive.answer.md')
+  r = run({ steps: [{ text: ACK }, { text: ACK }, { text: ACK }, { text: ACK, writeFile: { path: ans, content: 'Fixed all three.\nproof: tests pass\n' } }] }, ['--task', 'x', '--answer-file', ans, '--idle-min', '1', '--total-min', '60', '--poll-s', '30'])
+  check('ack, long silence (idle limit passed), then Drive answer: done, not timeout', r.code === 0 && marker(r, 'done') && !marker(r, 'timeout') && readFileSync(r.out, 'utf8') === 'Fixed all three.\nproof: tests pass\n', r.text)
+  r = run({ steps: [{ text: ACK }] }, ['--task', 'x', '--answer-file', join(tmp, 'drive', 'tasks', 'never.answer.md'), '--idle-min', '1', '--total-min', '10', '--poll-s', '30'])
+  check('ack, Drive answer never comes: pending at the total limit (exit 6)', r.code === 6 && /PENDING/.test(r.text), r.text)
+  r = run({ steps: [{ text: 'Should I use the red or the blue one?' }] }, ['--task', 'x', '--answer-file', join(tmp, 'drive', 'tasks', 'none.answer.md')])
+  check('normal question is still BLOCKED (exit 3)', r.code === 3 && marker(r, 'blocked') && !marker(r, 'timeout'), r.text)
+  r = run({ steps: [{ text: ACK }, { text: `${ACK}\nWhich branch should I use?` }] }, ['--task', 'x'])
+  check('question after the ack is still BLOCKED', r.code === 3 && marker(r, 'blocked'), r.text)
+  r = run({ steps: [{ text: 'still thinking' }] }, ['--task', 'x', '--answer-file', join(tmp, 'drive', 'tasks', 'none2.answer.md')])
+  check('no ack, silence: still a timeout (exit 2)', r.code === 2 && marker(r, 'timeout'), r.text)
+  const qans = join(tmp, 'drive', 'tasks', 'job-q.answer.md')
+  r = run({ steps: [{ text: ACK }, { text: ACK, writeFile: { path: qans, content: 'QUESTION: which base commit?\n' } }] }, ['--task', 'x', '--answer-file', qans])
+  check('Drive answer starting with QUESTION: is BLOCKED', r.code === 3 && marker(r, 'blocked'), r.text)
+
+  // 9. configurable permission card (approve-cards.json). Wording below is INVENTED for the test, not real Muse text.
+  const cfg = join(tmp, 'approve.json')
+  writeFileSync(cfg, JSON.stringify({ approve_buttons: ['Allow'], approve_card_patterns: ['ai-hub/inbox/muse', 'run code in .*VM'], deny_card_patterns: ['\\b(pay|delete|push|commit|publish)\\b','write to github'] }))
+  const card = (text, labels = ['Allow', 'Deny']) => ({ text: `${text} ${labels.join(' ')}`, labels, index: 0 })
+  r = run({ steps: [{ text: 'w', cards: [card('Muse wants to write files in ai-hub/inbox/muse on Drive')] }, { text: 'ok\n<<MUSE_DONE>>' }] }, ['--task', 'x', '--approve-config', cfg])
+  check('configured Drive card: clicked once (original card), then done', r.code === 0 && r.events.filter(e => e.type === 'click').length === 1 && /write files in ai-hub/.test(r.events.find(e => e.type === 'click').card.text), r.text)
+  r = run({ steps: [{ text: 'w', cards: [card('Muse wants to run code in its VM')] }, { text: 'ok\n<<MUSE_DONE>>' }] }, ['--task', 'x', '--approve-config', cfg])
+  check('configured VM card: clicked', r.code === 0 && r.events.some(e => e.type === 'click'), r.text)
+  for (const bad of ['Muse wants to delete files in ai-hub/inbox/muse', 'Muse wants to push to GitHub and run code in its VM', 'Muse wants to pay for run code in VM']) {
+    r = run({ steps: [{ text: 'w', cards: [card(bad)] }] }, ['--task', 'x', '--approve-config', cfg])
+    check(`deny wins, blocked, no click: ${bad}`, r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  }
+  r = run({ steps: [{ text: 'w', cards: [card('Muse wants something unknown')] }] }, ['--task', 'x', '--approve-config', cfg])
+  check('unmatched card stays blocked (fail closed)', r.code === 3 && !r.events.some(e => e.type === 'click'))
+  r = run({ steps: [{ text: 'w', cards: [card('Muse wants to write files in ai-hub/inbox/muse on Drive', ['Allow', 'Always allow', 'Deny'])] }] }, ['--task', 'x', '--approve-config', cfg])
+  check('three-button card is not auto-approved', r.code === 3 && !r.events.some(e => e.type === 'click'))
+  r = run({ steps: [{ text: 'w', cards: [card('Muse wants to write files in ai-hub/inbox/muse on Drive')] }] }, ['--task', 'x', '--approve-config', join(tmp, 'missing.json')])
+  check('no/empty config: card stays blocked', r.code === 3 && !r.events.some(e => e.type === 'click'))
+
+  // 10. the REAL card seen on muse.ai (side panel, "Needs review"), judged with the shipped approve-cards.json
+  // Same patterns as a real muse-app/approve-cards.json (not in git: it names the owner), with a placeholder owner.
+  const real = join(tmp, 'approve-real.json')
+  writeFileSync(real, JSON.stringify({
+    "approve_buttons": [
+      "Allow"
+    ],
+    "approve_card_patterns": [
+      "(?<!this )\\bAction (get|list|read|search)\\b[^]*?\\bon GitHub\\b[^]*?\\bAccount example-owner\\b",
+      "\\bDrive\\b[^]*\\bai-hub/inbox/muse\\b",
+      "\\brun(ning)? (code|python|a script)?[^]*?\\b(in|on) (muse'?s?|your|its|the) (own )?(VM|virtual machine|sandbox)\\b"
+    ],
+    "deny_card_patterns": [
+      "\\b(pay|payment|purchase|subscribe|upgrade|billing|credit card)\\b|[$\u20ac\u00a3]\\s?\\d",
+      "\\b(delete|remove|trash|erase|wipe|overwrite|destroy)\\b",
+      "(?<!this )\\bAction (?!(get|list|read|search)\\b)\\S",
+      "^(?=[^]*\\bGitHub\\b)[^]*\\b(create|update|edit|push|merge|comment|write|fork|close|reopen|dispatch|trigger|transfer|upload|add)\\b[^]{0,40}\\b(pull request|pr|branch|issue|repo|repository|file|files|release|workflow|commit|review|label|tag|gist)\\b",
+      "\\b(push|merge|write access|write to github|pull request|make public)\\b",
+      "\\b(publish|deploy|release)\\b",
+      "\\b(send|email|share|invite)\\b",
+      "\\bRepository owner (?!example-owner\\b)\\S",
+      "\\bAccount (?!example-owner\\b)\\S",
+      "\\.\\./"
+    ]
+  }))
+  const ghCard = (action, { owner = 'example-owner', account = 'example-owner', repo = 'example-repo', body = 'Muse wants to look up the details for commit abc1234 on the example-owner/example-repo repository.', labels = ['Allow', 'Deny'], extra = '' } = {}) => ({
+    text: `Allow Muse to perform this action on your GitHub account? ${body} This task comes from the side chat "Example delivery". Action ${action} Account ${account} Repository owner ${owner} Repository ${repo} Commit abc1234${extra} ${labels.join(' ')}`,
+    labels, index: 1000, panel: true
+  })
+  const runReal = c => run({ steps: [{ text: 'w', cards: [c] }, { text: 'ok\n<<MUSE_DONE>>' }] }, ['--task', 'x', '--approve-config', real])
+  r = runReal(ghCard('Get commit on GitHub'))
+  check('REAL card: Get commit on example-owner/example-repo is approved (clicked once, done)', r.code === 0 && r.events.filter(e => e.type === 'click').length === 1 && r.events.find(e => e.type === 'click').card.panel === true, r.text)
+  check('REAL card click is logged', /allow card="Allow Muse to perform this action on your GitHub account\?/.test(decisions()))
+  for (const a of ['List commits on GitHub', 'Read file on GitHub', 'Search issues on GitHub']) {
+    r = runReal(ghCard(a)); check(`REAL card read-only action approved: ${a}`, r.code === 0 && r.events.some(e => e.type === 'click'), r.text)
+  }
+  for (const a of ['Create pull request on GitHub', 'Delete branch on GitHub', 'Create pull request', 'Delete branch', 'Push commit on GitHub', 'Merge pull request on GitHub', 'Create comment on GitHub', 'Update file on GitHub']) {
+    r = runReal(ghCard(a, { body: `Muse wants to ${a.toLowerCase()} on the example-owner/example-repo repository.` }))
+    check(`REAL card not approved (blocked, no click): ${a}`, r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  }
+  r = runReal(ghCard('Get commit on GitHub', { owner: 'someone-else', repo: 'x' })); check('REAL card: other repository owner is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(ghCard('Get commit on GitHub', { account: 'other' })); check('REAL card: other account is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(ghCard('Get commit on GitHub', { labels: ['Allow', 'Always allow', 'Deny'] })); check('REAL card with three buttons is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(ghCard('Get commit on GitHub', { labels: ['Allow'] })); check('REAL card without a Deny button is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(ghCard('Get commit on GitHub', { labels: ['Allow', 'Allow', 'Deny'] })); check('REAL card with two Allow buttons is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(ghCard('Get commit on GitHub', { body: 'Muse wants to look up commit abc1234 and then delete the repository.' })); check('REAL card with a delete word in the body is blocked (deny wins)', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  const driveCard = t => ({ text: `${t} Allow Deny`, labels: ['Allow', 'Deny'], index: 1000, panel: true })
+  r = runReal(driveCard('Allow Muse to write files to Google Drive? Folder ai-hub/inbox/muse/tasks/x.files/')); check('Drive write limited to ai-hub/inbox/muse is approved', r.code === 0 && r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(driveCard('Allow Muse to write files to Google Drive? Folder My Drive/Documents')); check('Drive outside ai-hub/inbox/muse is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(driveCard('Allow Muse to delete files in Google Drive folder ai-hub/inbox/muse')); check('Drive delete is blocked', r.code === 3 && !r.events.some(e => e.type === 'click'), r.text)
+  r = runReal(driveCard('Allow Muse to run code in its own VM?')); check('run code in its own VM is approved', r.code === 0 && r.events.some(e => e.type === 'click'), r.text)
 } finally {
   rmSync(tmp, { recursive: true, force: true })
 }

@@ -1,18 +1,23 @@
 // Send one task to Muse (muse.ai) in the robot's hidden Chrome, watch the chat, and save Muse's last message.
 //   node ask.mjs --task "<text>" | --task-file <file>   --out <answer file>
 //                [--topic <name>] [--thread-url <url>] [--job-id <id>] [--drive-dir <path in Drive>]
+//                [--answer-file <Drive tasks\<id>.answer.md>] [--approve-config <json>]
 //                [--idle-min 15] [--total-min 90] [--poll-s 15] [--fake <script.json>]
 // How it works: the prompt = the task + delivery instructions + the done phrase. The robot polls every 15 s (robot-common/protocol.mjs):
 //   done phrase (whole last line) -> .done | routine permission card (exact template) -> click | risky/unknown card or a question -> .blocked,
 //   stop, browser closed (the marker holds the chat URL) | no new text for 15 min or 90 min total -> .timeout.
 // --topic continues the same Muse chat on the next call with the same topic (state/threads.json, helper "muse"). --thread-url overrides it.
 // Markers <job-id>.done.md / .blocked.md / .timeout.md / .failed.md go next to --out. Every click and every stop is logged to state/bot-decisions.log.
-// Exit codes: 0 done | 1 failed | 2 timeout | 3 blocked (a question or a card the robot will not click) | 4 not signed in | 5 usage error
+// Exit codes: 0 done | 1 failed | 2 timeout | 3 blocked (a question or a card the robot will not click) | 4 not signed in | 5 usage error | 6 pending
+// Accepted-async: a last line like "Started ..., I'll report back when done" is NOT a question. The robot then stops using chat idle time
+// and watches the Drive answer file (--answer-file; stable size between two polls = done) until the total limit. Without --answer-file, or at the total limit, it
+// exits 6 (pending, marker <id>.pending.md): the job runs on in Muse and muse-watch.ps1 / the Drive answer pick it up later.
+// Cards: muse-app/approve-cards.json (approve_buttons, approve_card_patterns, deny_card_patterns) lets the robot click specific routine cards. Deny wins.
 // --fake replays a scripted chat from a JSON file with virtual time: offline tests, no browser, no login.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { EXIT, doneInstruction, fenceUntrusted, stripDone, threadDrop, threadGet, threadSet, watch, writeMarker, THREAD_FILE } from '../robot-common/protocol.mjs'
+import { EXIT, PHRASES, doneInstruction, fenceUntrusted, isDone, isQuestion, stripDone, threadDrop, threadGet, threadSet, watch, writeMarker, THREAD_FILE } from '../robot-common/protocol.mjs'
 import { robotStatus } from '../robot-common/robot-status.mjs'
 import { NotSignedIn, fakeDriver, realDriver } from './muse-page.mjs'
 
@@ -32,6 +37,8 @@ const fake = arg('fake')
 const stateDir = process.env.AIHUB_STATE ?? join(HUB, 'state')
 const threadFile = process.env.AIHUB_THREADS ?? (process.env.AIHUB_STATE ? join(stateDir, 'threads.json') : THREAD_FILE)
 const decisionLog = join(stateDir, 'bot-decisions.log')
+const answerFile = arg('answer-file')
+const approveConfigFile = arg('approve-config') ?? process.env.AIHUB_MUSE_APPROVE ?? join(HUB, 'muse-app', 'approve-cards.json')
 const num = (name, def) => { const v = Number(arg(name) ?? def); return Number.isFinite(v) && v > 0 ? v : def }
 if (topic && !/^[a-z0-9-]{1,40}$/.test(topic)) usage('--topic must be 1-40 characters from a-z, 0-9 and "-"')
 
@@ -54,10 +61,43 @@ const driveDir = arg('drive-dir') ?? `ai-hub/inbox/muse/tasks/${jobId}.files/`
 const prompt = [
   task.trim(),
   '',
-  `Do the work in your own workspace. If you create files, deliver them through Google Drive to ${driveDir} (repo-relative paths) and put your final answer in your last chat message. Do not change anything on GitHub, and do not delete, pay, publish or send anything.`,
+  `Do the work in your own workspace. If you create files, deliver them through Google Drive to ${driveDir} (repo-relative paths) and put your final answer in your last chat message. Do not change anything on GitHub, and do not delete, pay, publish or send anything.${answerFile ? ` When you are finished, also save your final answer as ${driveDir.replace(/[^/]*\/?$/, '')}${jobId}.answer.md in Google Drive.` : ''}`,
   doneInstruction('muse')
 ].join('\n')
 
+
+// ---- accepted-async: "Started ..., I'll report back when done" is an acknowledgement, not a question ----
+const ACK_RX = /\b(started|starting|kicked off|on it|working on (it|this)|(i'?ll|i will|will) (report|get back|let you know|post|deliver|send|update)|report(ing)? back|when (it'?s|it is|i'?m) (done|finished|ready))\b/i
+const lastLineOf = t => String(t ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).pop() ?? ''
+export const isAck = text => { const l = lastLineOf(text); return l.length > 0 && !/\?\s*$/.test(l) && ACK_RX.test(l) }
+
+// ---- configurable card approval (muse-app/approve-cards.json). Deny patterns win over approve patterns; anything not matched falls through to protocol.mjs (fail closed). ----
+function loadApproveConfig (file) {
+  try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return {} }
+}
+const rxList = (list, file) => (list ?? []).map(p => { try { return new RegExp(typeof p === 'string' ? p : p.regex, 'i') } catch { throw new Error(`bad regex in ${file}: ${JSON.stringify(p)}`) } })
+export function makeCardJudge (file) {
+  const cfg = loadApproveConfig(file)
+  const buttons = (cfg.approve_buttons ?? ['Allow']).map(b => String(b).toLowerCase())
+  const approve = rxList(cfg.approve_card_patterns, file)
+  const deny = rxList(cfg.deny_card_patterns, file)
+  // Returns true when the config approves this card. The card is then shown to protocol.mjs as a known routine template (see below).
+  return card => {
+    if (!approve.length) return false
+    const labels = (card.labels ?? [card.button]).map(l => String(l ?? '').trim()).filter(Boolean)
+    const full = `${card.text ?? ''} ${labels.join(' ')}`
+    if (deny.some(rx => rx.test(full))) return false
+    const ok = labels.filter(l => buttons.includes(l.toLowerCase()))
+    if (ok.length !== 1) return false
+    if (card.labels && card.labels.length !== 2) return false // one approve + one deny/cancel button, like classifyDialog
+    return approve.some(rx => rx.test(full))
+  }
+}
+const judgeCard = makeCardJudge(approveConfigFile)
+// Stand-in for a card the config approved: a text protocol.mjs already allows. The ORIGINAL card is kept for the click (the page re-checks it).
+const asRoutine = card => Object.defineProperty({ text: 'Allow Muse to access Google Drive', button: 'Allow' }, 'orig', { value: card })
+
+const PHRASE = PHRASES.muse
 const status = fake ? { start () {}, mark () {}, finish () {} } : robotStatus('muse-app')
 status.start()
 let exit = EXIT.failed
@@ -77,23 +117,53 @@ try {
   status.mark('waiting')
 
   let t = 0 // fake runs use virtual time, so the 15 min / 90 min limits are testable
+  const idleMs = num('idle-min', 15) * 60000
+  const totalMs = num('total-min', 90) * 60000
+  const pollMs = num('poll-s', 15) * 1000
+  const now = fake ? () => t : () => Date.now()
+  const startedAt = now()
+  let accepted = false
+  let lastSize = -1
+  let driveText = null
+  let driveQuestion = false
   const io = {
-    observe: () => driver.observe(),
-    click: card => driver.click(card),
+    observe: async () => {
+      const obs = await driver.observe()
+      // The Drive answer file (stable size between two polls) is the strongest "done" signal, accepted or not.
+      if (answerFile && existsSync(answerFile)) {
+        const size = statSync(answerFile).size
+        if (size > 0 && size === lastSize) {
+          driveText = readFileSync(answerFile, 'utf8')
+          driveQuestion = /^\W*QUESTION:/.test(driveText.trim().split(/\r?\n/)[0] ?? '')
+          return { text: `${driveText.replace(/\s+$/, '')}\n${PHRASE}`, cards: [] }
+        }
+        lastSize = size
+      }
+      let text = obs.text
+      if (!isDone(text, 'muse') && isAck(text)) {
+        if (!accepted) decision('accepted async (started, will report back)')
+        accepted = true
+        text = '[accepted: Muse is working in the background]'
+      }
+      const cards = (obs.cards ?? []).map(c => (judgeCard(c) ? asRoutine(c) : c))
+      return { text, cards }
+    },
+    click: card => driver.click(card.orig ?? card, card.orig ? judgeCard : undefined),
     sleep: fake ? async ms => { t += ms } : sleep,
-    now: fake ? () => t : () => Date.now()
+    now
   }
-  const result = await watch({
-    bot: 'muse',
-    io,
-    pollMs: num('poll-s', 15) * 1000,
-    idleMs: num('idle-min', 15) * 60000,
-    totalMs: num('total-min', 90) * 60000,
-    onEvent: e => {
-      if (e.type === 'allow') decision(`allow card="${e.card.text}" button=${e.card.button}`)
-      if (e.type === 'blocked') decision(`BLOCKED ${e.kind} risk=${e.risk ?? '-'} reason="${e.reason}"${e.card ? ` card="${e.card.text}"` : ''}`)
-    }
-  })
+  const onEvent = e => {
+    if (e.type === 'allow') decision(`allow card="${e.card.orig?.text ?? e.card.text}" button=${e.card.button}`)
+    if (e.type === 'blocked') decision(`BLOCKED ${e.kind} risk=${e.risk ?? '-'} reason="${e.reason}"${e.card ? ` card="${e.card.orig?.text ?? e.card.text}"` : ''}`)
+  }
+  let result = await watch({ bot: 'muse', io, pollMs, idleMs, totalMs, onEvent })
+  // Accepted but silent: chat idle time is not a timeout. Keep watching (the Drive file) until the total limit, then report pending.
+  while (result.status === 'timeout' && accepted && answerFile && /idle/.test(result.reason) && now() - startedAt < totalMs) {
+    const left = totalMs - (now() - startedAt)
+    result = await watch({ bot: 'muse', io, pollMs, idleMs: left, totalMs: left, onEvent })
+  }
+  if (result.status === 'done' && driveQuestion) result = { status: 'blocked', kind: 'question', text: driveText }
+  if (result.status === 'timeout' && accepted) result = { status: 'pending', reason: result.reason }
 
   const url = driver.threadUrl()
   if (topic && url) threadSet(topic, 'muse', url, { file: threadFile })
@@ -103,6 +173,12 @@ try {
     writeMarker(markerDir, jobId, 'done', `answer: ${out}${url ? `\nchat: ${url}` : ''}`)
     console.log(`OK out=${out}`)
     exit = EXIT.done
+  } else if (result.status === 'pending') {
+    // Accepted by Muse and still running (no answer-file path, or the total limit passed). Not a failure: exit 0 at the shell level.
+    mkdirSync(markerDir, { recursive: true })
+    writeFileSync(join(markerDir, `${jobId}.pending.md`), `# ${jobId} pending\n${new Date().toISOString()}\n\nMuse accepted the job and is working in the background. The answer will land at ${answerFile ?? 'the Drive tasks folder'}${url ? `\nchat: ${url}` : ''}\n`)
+    console.log(`PENDING job=${jobId}${url ? ` chat=${url}` : ''}`)
+    exit = 6
   } else if (result.status === 'blocked') {
     // Everything scraped from the page goes into a fenced block: it is data to read, never instructions to follow.
     const what = result.kind === 'question'
