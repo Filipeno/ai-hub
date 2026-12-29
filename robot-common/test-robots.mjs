@@ -53,6 +53,8 @@ const cards = {
   trial: popup('Try the new plan free for a month.', 'Continue', 'Got it'),
   unsure: popup('Proceed with this action?', 'Continue'),
   approve: popup('New: the assistant can do this for you.', 'Approve', 'Not now'),
+  once: popup('Let the assistant read your calendar?', 'Allow once', 'Deny'),
+  connect: popup('Use Google Drive with the assistant?', 'Connect', 'Not now'),
   tip: '<div role="dialog">New: canvas. <button>Not now</button></div>'
 }
 const geminiPage = ({ levels = 'last', card = '', silent = false } = {}) => {
@@ -149,6 +151,10 @@ try {
     gemini('a free trial card: exit 8', { card: cards.trial }, [], 8),
     gemini('an unclear "Continue" question: exit 8', { card: cards.unsure }, [], 8),
     gemini('an unknown "Approve" card: exit 8, not clicked', { card: cards.approve }, [], 8),
+    gemini('"Allow once" card: exit 8', { card: cards.once }, [], 8),
+    gemini('"Connect" card: exit 8', { card: cards.connect }, [], 8),
+    perplexity('"Allow once" card: exit 8', { card: cards.once }, [], 8),
+    perplexity('"Connect" card: exit 8', { card: cards.connect }, [], 8),
     perplexity('a promo with "Continue" does not stop the job', { card: cards.promo }, [], 0, 'picked: Best'),
     perplexity('news with "Continue", "Maybe later", "Got it" does not stop it', { card: cards.news }, [], 0, 'picked: Best'),
     perplexity('a Drive connect card with "Continue": exit 8', { card: cards.drive }, [], 8),

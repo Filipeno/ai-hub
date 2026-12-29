@@ -143,11 +143,15 @@ export function isHarmlessPopup (card) {
   return labels.every(l => DISMISS_LABEL.test(l)) && PROMO_TEXT.test(card.text) && !CONSENT_TEXT.test(card.text)
 }
 
+// Buttons that make a dialog a card worth stopping for. Wider than ALLOW_LABEL, which alone decides what may be clicked.
+// "Accept" is left out on purpose: it would catch cookie banners.
+const CARD_LABEL = /^(always allow|allow|yes|approve|continue|connect|authori[sz]e|grant|agree)\b/i
+
 export async function handlePermissionCards (page, robot) {
   for (const card of await readDialogs(page)) {
-    if (!card.labels.some(l => ALLOW_LABEL.test(l)) || isHarmlessPopup(card)) continue
+    if (!card.labels.some(l => CARD_LABEL.test(l)) || isHarmlessPopup(card)) continue
     const c = classifyDialog(card, robot)
-    if (c.verdict === 'allow') {
+    if (c.verdict === 'allow' && card.labels.some(l => ALLOW_LABEL.test(l))) {
       const ok = await clickAllowIfUnchanged(page, card, robot)
       logDecision(robot, ok ? `allow card="${card.text}"` : `click refused (dialog changed) card="${card.text}"`)
       await sleep(1000)
