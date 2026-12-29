@@ -320,6 +320,14 @@ function Read-CodexEvents([string]$jsonFile, [int]$code) {
     return $id
 }
 
+# An exit code a browser robot has no own message for. Never parks the helper: the next one in the chain gets the job.
+function Get-RobotFailure([string]$name, [int]$code, [string]$errFile) {
+    if ($code -eq 8) { return @{ ok = $false; reason = 'error'; detail = "$name stopped on a permission card and clicked nothing; open the app and answer it yourself (state\bot-decisions.log)" } }
+    $tail = if (Test-Path $errFile) { (@(Get-Content $errFile | Where-Object { $_.Trim() } | Select-Object -Last 2) -join ' ').Trim() } else { '' }
+    $what = if ($code -eq 0) { 'gave no answer' } else { "failed with exit code $code" }
+    return @{ ok = $false; reason = 'error'; detail = "$name robot $what. $tail".Trim() }
+}
+
 function Invoke-Helper([string]$who) {
     # OpenAI-compatible helpers (groq, local, oracle ...) share one function; it never touches files other than the answer.
     if (Test-OACHelper $route $who) {
@@ -400,8 +408,7 @@ function Invoke-Helper([string]$who) {
                     if ($code -eq 5) { return @{ ok = $false; reason = 'limit'; detail = 'Perplexity says a usage limit is reached' } }
                     if ($code -eq 7) { return @{ ok = $false; reason = 'busy'; detail = 'Perplexity answered with an error message' } }
                     if ($code -eq 0 -and $answer.Trim()) { return @{ ok = $true; model = "app/$appModel" } }
-                    $all = "$text" + (Get-Content $err -Raw)
-                    return @{ ok = $false; reason = (Get-Reason $all); detail = (Get-Detail $all) }
+                    return Get-RobotFailure 'Perplexity' $code $err
                 }
                 $cap = [int]$route.limits.perplexity_daily_cap
                 if ((Get-PplxCount) -ge $cap) { return @{ ok = $false; reason = 'cap'; detail = "daily cap of $cap Perplexity jobs reached" } }
@@ -459,13 +466,14 @@ function Invoke-Helper([string]$who) {
                 foreach ($f in $DriveFile) { $robot += @('--drive', $f) }
                 if ($InputFile) { $robot += @('--file', $InputFile) }
                 if ($Thread) { $thrOut = New-TemporaryFile; $robot += @('--thread-out', $thrOut); $ref = Get-ThreadRef 'gemini-app'; if ($ref) { $robot += @('--thread-url', $ref) } }
-                try { $text = & node 'D:\ai-hub\gemini-app\ask.mjs' @robot 2>$err | Out-String; $code = $LASTEXITCODE } finally { try { $robotLock.ReleaseMutex() } catch {} }
+                try { $text = & node (Join-Path $hub 'gemini-app\ask.mjs') @robot 2>$err | Out-String; $code = $LASTEXITCODE } finally { try { $robotLock.ReleaseMutex() } catch {} }
                 if ($Thread) { Complete-RobotThread 'gemini-app' $thrOut $code $err }
                 $answer = if ($code -eq 0 -and (Test-Path $Out)) { Get-Content $Out -Raw } else { '' }
                 $usedModel = "$($cfg.model)/$($cfg.think)"
                 if ($code -eq 4) { return @{ ok = $false; reason = 'auth'; detail = 'robot Chrome not signed in (run: gemini-app login)' } }
                 if ($code -eq 6) { return @{ ok = $false; reason = 'error'; detail = 'Drive file not found by the Gemini picker' } }
                 if ($code -eq 5) { return @{ ok = $false; reason = 'limit'; detail = 'Gemini app says the limit is reached' } }
+                if ($code -notin 0, 7) { return Get-RobotFailure 'Gemini app' $code $err }
             }
             'gemini' {
                 # Per effort a list of models; each (key, model) pair has its own daily quota and its own parking.

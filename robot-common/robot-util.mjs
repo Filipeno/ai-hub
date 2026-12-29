@@ -131,10 +131,21 @@ export async function clickAllowIfUnchanged (page, card, robot) {
 const ALLOW_LABEL = /^(allow|yes|approve|continue)$/i
 
 // For the two older robots: look at the open dialogs during the wait. A dialog with an allow-type button is a permission card: a routine one is
-// clicked, anything else returns { blocked: true, ... } and the robot exits 8. Dialogs without such a button (tips, "Not now") are ignored.
+// clicked, anything else returns { blocked: true, ... } and the robot exits 8. Dialogs without such a button (tips, "Not now") are ignored,
+// and so are promos and news whose only go-on button is "Continue" (isHarmlessPopup).
+// A promo or news pop-up: "Continue" next to nothing but dismiss buttons, text that reads like news, and no word about access,
+// files, accounts, money or connecting. Anything else counts as a card (unsure = stop). It is left alone, never clicked.
+const DISMISS_LABEL = /^(continue|got it|maybe later|not now|no thanks|close|dismiss|skip|later|learn more)$/i
+const PROMO_TEXT = /\b(new|news|introducing|try|now available|now here|meet|discover|announcing|update[ds]?|improved|faster|smarter|welcome)\b/i
+const CONSENT_TEXT = /\b(access\w*|allow\w*|permi\w+|consent\w*|agree\w*|accept\w*|terms|privacy|polic\w+|authori[sz]\w+|connect\w*|link\w*|account\w*|sign\w*|log ?in|password|verif\w+|files?|folders?|drive|documents?|photos?|e-?mails?|mail|contacts?|calendar|location|camera|microphone|data|history|memory|shar\w+|send\w*|post\w*|publish\w*|upload\w*|download\w*|install\w*|extension|delet\w+|remov\w+|eras\w+|run\w*|execut\w+|pay\w*|paid|purchas\w+|buy\w*|price\w*|billing|subscri\w+|upgrade\w*|trial|free|card|credit|charg\w+|age|years old)\b|[$€£]\s?\d/i
+export function isHarmlessPopup (card) {
+  const labels = card.labels.map(l => l.trim())
+  return labels.every(l => DISMISS_LABEL.test(l)) && PROMO_TEXT.test(card.text) && !CONSENT_TEXT.test(card.text)
+}
+
 export async function handlePermissionCards (page, robot) {
   for (const card of await readDialogs(page)) {
-    if (!card.labels.some(l => ALLOW_LABEL.test(l))) continue
+    if (!card.labels.some(l => ALLOW_LABEL.test(l)) || isHarmlessPopup(card)) continue
     const c = classifyDialog(card, robot)
     if (c.verdict === 'allow') {
       const ok = await clickAllowIfUnchanged(page, card, robot)

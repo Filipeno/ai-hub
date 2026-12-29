@@ -2,6 +2,7 @@
   "name": "ai-hub",
   "version": 1,
   "checks": [
-    { "name": "robot-tests", "argv": ["node", "robot-common/test-robots.mjs"] }
+    { "name": "robot-tests", "argv": ["node", "robot-common/test-robots.mjs"] },
+    { "name": "ask-robot-exits", "argv": ["pwsh", "-NoProfile", "-File", "bin/test-ask-robots.ps1"] }
   ]
 }

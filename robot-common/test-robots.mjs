@@ -43,9 +43,16 @@ writeFileSync(join(hub, 'gemini-app', 'chrome.mjs'), fakeChrome('https://gemini.
 writeFileSync(join(hub, 'perplexity-app', 'chrome.mjs'), fakeChrome('https://www.perplexity.ai/'))
 
 // ---- fake pages. Every click is recorded and comes back in the answer, so a test sees what the robot picked. ----
+const popup = (text, ...buttons) => `<div role="dialog">${text.replace(/'/g, '&#39;')} ${buttons.map(b => `<button onclick="document.body.innerHTML='CLICKED'">${b}</button>`).join('')}</div>`
 const cards = {
   unknown: '<div role="dialog">Allow the app to read your contacts? <button>Allow</button><button>Deny</button></div>',
-  promo: '<div role="dialog">Try the new canvas. <button>Continue</button></div>',
+  // Clicking any button of these wrecks the page, so a passing job also proves nothing was clicked.
+  promo: popup('Try the new canvas.', 'Continue'),
+  news: popup("What's new: faster answers.", 'Continue', 'Maybe later', 'Got it'),
+  drive: popup('New: connect your Google Drive to get better answers.', 'Continue', 'Maybe later'),
+  trial: popup('Try the new plan free for a month.', 'Continue', 'Got it'),
+  unsure: popup('Proceed with this action?', 'Continue'),
+  approve: popup('New: the assistant can do this for you.', 'Approve', 'Not now'),
   tip: '<div role="dialog">New: canvas. <button>Not now</button></div>'
 }
 const geminiPage = ({ levels = 'last', card = '', silent = false } = {}) => {
@@ -136,7 +143,18 @@ try {
     gemini('done phrase is asked for and removed', {}, ['--done-phrase'], 0, 'picked:'),
     gemini('unknown permission card: exit 8', { card: cards.unknown }, [], 8),
     gemini('a card that blocks the answer: exit 8', { card: cards.unknown, silent: true }, [], 8),
-    gemini('a promo with "Continue" also stops the job (exit 8)', { card: cards.promo }, [], 8),
+    gemini('a promo with "Continue" does not stop the job', { card: cards.promo }, [], 0, 'picked:'),
+    gemini('news with "Continue", "Maybe later", "Got it" does not stop it', { card: cards.news }, [], 0, 'picked:'),
+    gemini('a Drive connect card with "Continue": exit 8', { card: cards.drive }, [], 8),
+    gemini('a free trial card: exit 8', { card: cards.trial }, [], 8),
+    gemini('an unclear "Continue" question: exit 8', { card: cards.unsure }, [], 8),
+    gemini('an unknown "Approve" card: exit 8, not clicked', { card: cards.approve }, [], 8),
+    perplexity('a promo with "Continue" does not stop the job', { card: cards.promo }, [], 0, 'picked: Best'),
+    perplexity('news with "Continue", "Maybe later", "Got it" does not stop it', { card: cards.news }, [], 0, 'picked: Best'),
+    perplexity('a Drive connect card with "Continue": exit 8', { card: cards.drive }, [], 8),
+    perplexity('a free trial card: exit 8', { card: cards.trial }, [], 8),
+    perplexity('an unclear "Continue" question: exit 8', { card: cards.unsure }, [], 8),
+    perplexity('an unknown "Approve" card: exit 8, not clicked', { card: cards.approve }, [], 8),
     gemini('a tip with "Not now" does not', { card: cards.tip }, [], 0, 'picked:'),
     perplexity('model menu', {}, ['--model', 'Sonar'], 0, 'picked: Sonar'),
     perplexity('default model is Best', {}, [], 0, 'picked: Best'),
